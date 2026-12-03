@@ -7,6 +7,9 @@ import type {
   ViewportPreset,
 } from '../types'
 
+export const shapes = { rectangle: '矩形', ellipse: '椭圆', line: '直线', triangle: '三角形' } as const
+export function isShape(type: ComponentType) { return type in shapes }
+
 export const COMPONENT_TYPES: ComponentDefinition[] = [
   {
     type: 'text',
@@ -74,6 +77,14 @@ export const COMPONENT_TYPES: ComponentDefinition[] = [
       textAlign: 'center',
     },
   },
+  ...(Object.keys(shapes) as (keyof typeof shapes)[]).map((type): ComponentDefinition => ({
+    type, label: shapes[type], icon: type, description: '',
+    defaults: {
+      width: type === 'line' ? 180 : 120, height: type === 'line' ? 2 : 100,
+      text: shapes[type], color: '#64748b', fontSize: 14, textAlign: 'center',
+      background: '#94a3b8', borderRadius: 0,
+    },
+  })),
 ]
 
 export const VIEWPORTS: Record<ViewportName, ViewportPreset> = {
@@ -118,62 +129,76 @@ export function duplicateElement(element: ProtoElement): ProtoElement {
   }
 }
 
+export function layerName(element: ProtoElement):string {
+  return element.name?.trim() || element.text.split('\n')[0] || COMPONENT_TYPES.find(c=>c.type===element.type)?.label || element.type
+}
+export function createEmptyProject():Project {
+  const home = createId()
+  return {id:createId(),name:'未命名项目',updatedAt:'',startPage:home,components:[],timelines:[],
+    pages:[{id:home,name:'首页',canvas:{width:960,height:600,background:'#ffffff'},elements:[]}]}
+}
+
 export function createStarterProject(): Project {
   return {
     id: 'default',
     name: '我的第一个原型',
     updatedAt: '',
-    canvas: {
-      width: 960,
-      height: 600,
-      background: '#ffffff',
-    },
-    elements: [
-      {
-        ...createElement('text', 72, 72),
-        width: 480,
-        height: 52,
-        text: '从一个好想法开始',
-        fontSize: 36,
-        color: '#172554',
+    startPage: 'home',
+    timelines: [],
+    components: [],
+    pages: [{ id: 'home', name: '首页',
+      canvas: {
+        width: 960,
+        height: 600,
+        background: '#ffffff',
       },
-      {
-        ...createElement('text', 72, 138),
-        width: 450,
-        height: 58,
-        text: '拖入组件、调整属性，快速把产品思路变成可交互的页面原型。',
-        fontSize: 16,
-        color: '#64748b',
-      },
-      {
-        ...createElement('input', 72, 254),
-        width: 320,
-        height: 48,
-        text: '输入你的邮箱',
-      },
-      {
-        ...createElement('button', 72, 322),
-        width: 160,
-        height: 48,
-        text: '立即体验',
-        fontSize: 16,
-      },
-      {
-        ...createElement('image', 600, 72),
-        width: 280,
-        height: 298,
-        text: '产品视觉图',
-        borderRadius: 16,
-      },
-      {
-        ...createElement('text', 600, 402),
-        width: 280,
-        height: 64,
-        text: '这是一个示例页面\n你可以自由修改或删除',
-        fontSize: 14,
-        color: '#64748b',
-        textAlign: 'center',
-      },
-    ],
+      elements: [
+        {
+          ...createElement('text', 72, 72),
+          width: 480,
+          height: 52,
+          text: '从一个好想法开始',
+          fontSize: 36,
+          color: '#172554',
+        },
+        {
+          ...createElement('text', 72, 138),
+          width: 450,
+          height: 58,
+          text: '拖入组件、调整属性，快速把产品思路变成可交互的页面原型。',
+          fontSize: 16,
+          color: '#64748b',
+        },
+        {
+          ...createElement('input', 72, 254),
+          width: 320,
+          height: 48,
+          text: '输入你的邮箱',
+        },
+        {
+          ...createElement('button', 72, 322),
+          width: 160,
+          height: 48,
+          text: '立即体验',
+          fontSize: 16,
+        },
+        {
+          ...createElement('image', 600, 72),
+          width: 280,
+          height: 298,
+          text: '产品视觉图',
+          borderRadius: 16,
+        },
+        {
+          ...createElement('text', 600, 402),
+          width: 280,
+          height: 64,
+          text: '这是一个示例页面\n你可以自由修改或删除',
+          fontSize: 14,
+          color: '#64748b',
+          textAlign: 'center',
+        },
+      ],
+    }],
   }
 }

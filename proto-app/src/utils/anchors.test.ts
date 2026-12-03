@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { createElement } from '../data/defaults'
-import type { LayoutMode, NormalizedAnchors, Project, ProtoElement } from '../types'
+import type { LayoutMode, NormalizedAnchors, Page, ProtoElement } from '../types'
 import {
   layoutFieldValue,
   patchLayoutField,
-  projectWithCanvasSize,
+  pageWithCanvasSize,
   resizeElementForCanvas,
   resizeElementsForCanvas,
 } from './anchors'
@@ -86,14 +86,13 @@ describe('归一化锚点', () => {
   })
 
   it('项目级尺寸更新同时替换画布与元素布局', () => {
-    const project: Project = {
+    const project: Page = {
       id: 'test',
       name: '锚点测试',
-      updatedAt: '',
       canvas: { ...previous, background: '#fff' },
       elements: [elementWith({ minX: 0, minY: 0, maxX: 0, maxY: 0 }, 'scale')],
     }
-    const result = projectWithCanvasSize(project, next.width, next.height)
+    const result = pageWithCanvasSize(project, next.width, next.height)
     assert.equal(result.canvas.width, 1200)
     assertLayout(result.elements[0], { x: 120, y: 100, width: 240, height: 125 })
     assert.equal(project.canvas.width, 1000)

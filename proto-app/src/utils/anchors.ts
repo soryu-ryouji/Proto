@@ -1,7 +1,7 @@
 import type {
   CanvasSettings,
   ElementPatch,
-  Project,
+  Page,
   ProtoElement,
 } from '../types'
 
@@ -31,7 +31,7 @@ export function resizeElementForCanvas(
     result.x *= scaleX
     result.y *= scaleY
     result.width = Math.max(20, result.width * scaleX)
-    result.height = Math.max(20, result.height * scaleY)
+    result.height = Math.max(element.type === 'line' ? 1 : 20, result.height * scaleY)
     return result
   }
 
@@ -44,7 +44,7 @@ export function resizeElementForCanvas(
   result.x = next.width * minX + left
   result.y = next.height * minY + top
   result.width = Math.max(20, next.width * maxX + right - result.x)
-  result.height = Math.max(20, next.height * maxY + bottom - result.y)
+  result.height = Math.max(element.type === 'line' ? 1 : 20, next.height * maxY + bottom - result.y)
   return result
 }
 
@@ -56,7 +56,7 @@ export function resizeElementsForCanvas(
   return elements.map((element) => resizeElementForCanvas(element, previous, next))
 }
 
-export function projectWithCanvasSize(project: Project, width: number, height: number): Project {
+export function pageWithCanvasSize(project: Page, width: number, height: number): Page {
   const previous = project.canvas
   const next = { ...previous, width, height }
   return {
