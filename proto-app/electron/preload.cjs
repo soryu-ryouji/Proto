@@ -24,5 +24,9 @@ contextBridge.exposeInMainWorld(
     platform: process.platform,
     versions,
     windowControls,
+    files: Object.freeze({
+      open: () => ipcRenderer.invoke('proto:file-open'),
+      save: (token, suggested, text) => ipcRenderer.invoke('proto:file-save', token, suggested, text),
+    }),
   }),
 );

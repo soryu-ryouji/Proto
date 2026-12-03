@@ -244,6 +244,8 @@ ipcMain.handle('proto:window-close', (event) => {
   windowFromEvent(event)?.close();
 });
 
+const clearProjectFiles = require('./project-files.cjs').registerProjectFiles(ipcMain, dialog, () => mainWindow, appUrl);
+
 function createMainWindow() {
   const windowIcon = app.isPackaged
     ? path.join(process.resourcesPath, 'web', 'icon.png')
@@ -279,7 +281,13 @@ function createMainWindow() {
   };
   mainWindow.on('maximize', sendMaximizeState);
   mainWindow.on('unmaximize', sendMaximizeState);
+  mainWindow.webContents.on('will-prevent-unload', event => {
+    const choice = dialog.showMessageBoxSync(mainWindow, { type:'question', buttons:['继续编辑','放弃更改'], defaultId:0, cancelId:0, message:'放弃未保存的更改并关闭项目？' });
+    if (choice === 1) event.preventDefault();
+    else isQuitting = false;
+  });
   mainWindow.on('closed', () => {
+    clearProjectFiles();
     mainWindow = null;
   });
 
@@ -365,12 +373,17 @@ app.on('activate', () => {
 });
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit();
+  if (isQuitting || process.platform !== 'darwin') app.quit();
 });
 
 app.on('before-quit', (event) => {
   isQuitting = true;
 
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    event.preventDefault();
+    mainWindow.close();
+    return;
+  }
   if (cleanupFinished) return;
   if (cleanupPromise) {
     event.preventDefault();
