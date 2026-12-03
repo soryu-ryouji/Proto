@@ -720,6 +720,7 @@ onBeforeUnmount(() => resizeObserver?.disconnect())
   border: 0;
   border-radius: inherit;
   font: inherit;
+  font-weight: 600;
   text-align: inherit;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -742,13 +743,18 @@ onBeforeUnmount(() => resizeObserver?.disconnect())
 
 .input-content::placeholder {
   color: inherit;
-  opacity: 0.85;
+  opacity: 0.73;
 }
 
 .image-content,
 .image-placeholder {
   width: 100%;
   height: 100%;
+}
+
+.image-content {
+  overflow: hidden;
+  border-radius: inherit;
 }
 
 .image-content img {
@@ -765,7 +771,9 @@ onBeforeUnmount(() => resizeObserver?.disconnect())
   align-items: center;
   justify-content: center;
   gap: 10px;
-  border: 1px dashed #cbd5e1;
+  background-image:
+    radial-gradient(ellipse at 12% 130%, color-mix(in srgb, currentColor 9%, transparent) 0 32%, transparent 32.5%),
+    radial-gradient(ellipse at 88% 140%, color-mix(in srgb, currentColor 6%, transparent) 0 42%, transparent 42.5%);
   border-radius: inherit;
 }
 
@@ -831,7 +839,17 @@ onBeforeUnmount(() => resizeObserver?.disconnect())
 }
 
 .preview-board .button-content:hover {
-  filter: brightness(1.05);
+  background: rgb(255 255 255 / 9%);
+}
+
+.preview-board .button-content:active {
+  background: rgb(0 0 0 / 10%);
+}
+
+.preview-board .button-content:focus-visible,
+.preview-board .input-content:focus-visible {
+  outline: 2px solid #0066cc;
+  outline-offset: 2px;
 }
 
 .canvas-statusbar {

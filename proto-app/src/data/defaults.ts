@@ -8,6 +8,13 @@ import type {
 } from '../types'
 
 export const shapes = { rectangle: '矩形', ellipse: '椭圆', line: '直线', triangle: '三角形' } as const
+const shapeStyles = {
+  rectangle: { background: '#dce8f5', borderRadius: 14 },
+  ellipse: { background: '#a9d9cd', borderRadius: 0 },
+  line: { background: '#bac3d0', borderRadius: 0 },
+  triangle: { background: '#b8c5e9', borderRadius: 0 },
+} satisfies Record<keyof typeof shapes, { background: string; borderRadius: number }>
+
 export function isShape(type: ComponentType) { return type in shapes }
 
 export const COMPONENT_TYPES: ComponentDefinition[] = [
@@ -20,8 +27,8 @@ export const COMPONENT_TYPES: ComponentDefinition[] = [
       width: 280,
       height: 56,
       text: '这是一段文本',
-      fontSize: 20,
-      color: '#1e293b',
+      fontSize: 17,
+      color: '#25272b',
       background: 'transparent',
       borderRadius: 0,
       textAlign: 'left',
@@ -38,8 +45,8 @@ export const COMPONENT_TYPES: ComponentDefinition[] = [
       text: '按钮',
       fontSize: 15,
       color: '#ffffff',
-      background: '#4f46e5',
-      borderRadius: 8,
+      background: '#0066cc',
+      borderRadius: 11,
       textAlign: 'center',
     },
   },
@@ -53,10 +60,10 @@ export const COMPONENT_TYPES: ComponentDefinition[] = [
       height: 44,
       text: '请输入内容',
       fontSize: 14,
-      color: '#64748b',
-      background: '#ffffff',
-      borderColor: '#cbd5e1',
-      borderRadius: 8,
+      color: '#30343a',
+      background: '#f8f9fb',
+      borderColor: '#cdd2d9',
+      borderRadius: 11,
       textAlign: 'left',
     },
   },
@@ -71,9 +78,9 @@ export const COMPONENT_TYPES: ComponentDefinition[] = [
       text: '图片占位',
       src: '',
       fontSize: 14,
-      color: '#94a3b8',
-      background: '#f1f5f9',
-      borderRadius: 8,
+      color: '#415b78',
+      background: '#e7eef7',
+      borderRadius: 16,
       textAlign: 'center',
     },
   },
@@ -81,8 +88,8 @@ export const COMPONENT_TYPES: ComponentDefinition[] = [
     type, label: shapes[type], icon: type, description: '',
     defaults: {
       width: type === 'line' ? 180 : 120, height: type === 'line' ? 2 : 100,
-      text: shapes[type], color: '#64748b', fontSize: 14, textAlign: 'center',
-      background: '#94a3b8', borderRadius: 0,
+      text: shapes[type], color: '#30343a', fontSize: 14, textAlign: 'center',
+      ...shapeStyles[type],
     },
   })),
 ]
@@ -159,7 +166,7 @@ export function createStarterProject(): Project {
           height: 52,
           text: '从一个好想法开始',
           fontSize: 36,
-          color: '#172554',
+          color: '#1d2025',
         },
         {
           ...createElement('text', 72, 138),
@@ -167,7 +174,7 @@ export function createStarterProject(): Project {
           height: 58,
           text: '拖入组件、调整属性，快速把产品思路变成可交互的页面原型。',
           fontSize: 16,
-          color: '#64748b',
+          color: '#59616d',
         },
         {
           ...createElement('input', 72, 254),
@@ -195,7 +202,7 @@ export function createStarterProject(): Project {
           height: 64,
           text: '这是一个示例页面\n你可以自由修改或删除',
           fontSize: 14,
-          color: '#64748b',
+          color: '#59616d',
           textAlign: 'center',
         },
       ],
