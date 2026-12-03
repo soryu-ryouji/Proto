@@ -1,0 +1,11 @@
+node_modules/
+dist/
+release/
+artifacts/
+out/
+proto-server/bin/
+proto-server/data/
+*.log
+.DS_Store
+Thumbs.db
+tools/smoke-result.json
