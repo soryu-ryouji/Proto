@@ -73,6 +73,20 @@ async function run() {
   })()`)
   await waitFor(page, `document.querySelector('.canvas-element.selected .text-content')?.textContent === '自动化验证文本'`)
 
+  const panelWidthBeforeModeChange = await page.executeJavaScript(`document.querySelector('.properties-scroll').clientWidth`)
+  await page.executeJavaScript(`document.querySelector('[data-layout-mode="scale"]').click()`)
+  await waitFor(page, `document.querySelector('[data-layout-mode="scale"]').classList.contains('active')`)
+  const panelWidthInScaleMode = await page.executeJavaScript(`document.querySelector('.properties-scroll').clientWidth`)
+  if (panelWidthInScaleMode !== panelWidthBeforeModeChange) {
+    throw new Error(`切换 Scale 时属性面板宽度发生变化：${panelWidthBeforeModeChange} -> ${panelWidthInScaleMode}`)
+  }
+  await page.executeJavaScript(`document.querySelector('[data-layout-mode="anchors"]').click()`)
+  await waitFor(page, `document.querySelector('[data-layout-mode="anchors"]').classList.contains('active')`)
+  const panelWidthAfterModeChange = await page.executeJavaScript(`document.querySelector('.properties-scroll').clientWidth`)
+  if (panelWidthAfterModeChange !== panelWidthBeforeModeChange) {
+    throw new Error(`切回锚点时属性面板宽度发生变化：${panelWidthBeforeModeChange} -> ${panelWidthAfterModeChange}`)
+  }
+
   const dragOrigin = await page.executeJavaScript(`(() => {
     const element = document.querySelector('.canvas-element.selected')
     const bounds = element.getBoundingClientRect()
@@ -163,8 +177,9 @@ async function run() {
 
   const report = {
     ok: true,
-    checks: ['首次加载', '添加组件', '属性编辑', '画布拖动', '锚点约束', '复制和删除', '进入和退出预览', '前端保存'],
-    screenshot: screenshotPath,
+    checks: ['首次加载', '添加组件', '属性编辑', '布局模式切换宽度稳定', '画布拖动', '归一化锚点与手柄', '复制和删除', '进入和退出预览', '前端保存'],
+    screenshot: screenshotWritten ? screenshotPath : null,
+    screenshotError,
   }
   fs.writeFileSync(reportPath, JSON.stringify(report, null, 2))
   console.log(JSON.stringify(report, null, 2))
