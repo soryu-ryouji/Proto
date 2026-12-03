@@ -44,6 +44,10 @@ const networkUrls = ref<string[]>([])
 const networkAvailable = ref(true)
 const networkUpdating = ref(false)
 const shareContainer = ref<HTMLElement | null>(null)
+const desktopControls = window.protoDesktop?.windowControls
+const isDesktop = Boolean(window.protoDesktop?.isDesktop && desktopControls)
+const isMaximized = ref(false)
+let stopMaximizeListener: (() => void) | undefined
 type ToastType = 'info' | 'error'
 const toast = ref<{ message: string; type: ToastType } | null>(null)
 let revision = 0
@@ -372,7 +376,21 @@ function closeShareOnOutsideClick(event: PointerEvent): void {
   }
 }
 
+function minimizeWindow(): void {
+  void desktopControls?.minimize()
+}
+
+async function toggleWindowMaximize(): Promise<void> {
+  if (!desktopControls) return
+  isMaximized.value = await desktopControls.toggleMaximize()
+}
+
+function closeWindow(): void {
+  void desktopControls?.close()
+}
+
 function warnBeforeUnload(event: BeforeUnloadEvent): void {
+  if (isDesktop) return
   if (saveStatus.value === 'unsaved' || saveStatus.value === 'saving') {
     event.preventDefault()
     event.returnValue = ''
@@ -381,12 +399,21 @@ function warnBeforeUnload(event: BeforeUnloadEvent): void {
 
 onMounted(() => {
   void loadProject()
+  if (desktopControls) {
+    void desktopControls.isMaximized().then((maximized) => {
+      isMaximized.value = maximized
+    })
+    stopMaximizeListener = desktopControls.onMaximizeChange((maximized) => {
+      isMaximized.value = maximized
+    })
+  }
   window.addEventListener('keydown', handleKeydown)
   window.addEventListener('pointerdown', closeShareOnOutsideClick)
   window.addEventListener('beforeunload', warnBeforeUnload)
 })
 
 onBeforeUnmount(() => {
+  stopMaximizeListener?.()
   clearTimeout(toastTimer)
   window.removeEventListener('keydown', handleKeydown)
   window.removeEventListener('pointerdown', closeShareOnOutsideClick)
@@ -396,8 +423,8 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="app-shell" :class="{ 'preview-mode': previewMode }">
-    <header class="topbar">
-      <div class="brand-area">
+    <header class="topbar" @dblclick.self="toggleWindowMaximize">
+      <div class="brand-area" @dblclick="toggleWindowMaximize">
         <div class="brand-mark">P</div>
         <span class="brand-name">Proto</span>
         <span class="brand-badge">BETA</span>
@@ -496,6 +523,24 @@ onBeforeUnmount(() => {
           {{ previewMode ? '退出预览' : '预览' }}
           <kbd v-if="previewMode">Esc</kbd>
         </button>
+
+        <div v-if="isDesktop" class="window-controls">
+          <button type="button" title="最小化" aria-label="最小化" data-window-control="minimize" @click="minimizeWindow">
+            <AppIcon name="minus" :size="15" />
+          </button>
+          <button
+            type="button"
+            :title="isMaximized ? '还原' : '最大化'"
+            :aria-label="isMaximized ? '还原' : '最大化'"
+            data-window-control="maximize"
+            @click="toggleWindowMaximize"
+          >
+            <AppIcon :name="isMaximized ? 'restore' : 'maximize'" :size="14" />
+          </button>
+          <button class="window-close" type="button" title="关闭" aria-label="关闭" data-window-control="close" @click="closeWindow">
+            <AppIcon name="close" :size="15" />
+          </button>
+        </div>
       </div>
     </header>
 
@@ -565,6 +610,7 @@ onBeforeUnmount(() => {
   padding: 0 18px;
   background: #fff;
   border-bottom: 1px solid var(--line);
+  -webkit-app-region: drag;
 }
 
 .brand-area {
@@ -614,6 +660,7 @@ onBeforeUnmount(() => {
   gap: 3px;
   padding-left: 17px;
   border-left: 1px solid var(--line);
+  -webkit-app-region: no-drag;
 }
 
 .project-title-row {
@@ -683,6 +730,40 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 8px;
   margin-left: 20px;
+  -webkit-app-region: no-drag;
+}
+
+.window-controls {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: 5px;
+  padding-left: 10px;
+  border-left: 1px solid var(--line);
+  -webkit-app-region: no-drag;
+}
+
+.window-controls button {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  padding: 0;
+  color: #6e6e73;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  transition: color 0.15s, background 0.15s;
+}
+
+.window-controls button:hover {
+  color: #1d1d1f;
+  background: #f5f5f7;
+}
+
+.window-controls .window-close:hover {
+  color: #fff;
+  background: #ff3b30;
 }
 
 .toolbar-button,
@@ -792,6 +873,7 @@ onBeforeUnmount(() => {
   border: 1px solid #e2e6ed;
   border-radius: 11px;
   box-shadow: 0 18px 45px rgb(15 23 42 / 16%), 0 3px 10px rgb(15 23 42 / 5%);
+  -webkit-app-region: no-drag;
 }
 
 .popover-heading {

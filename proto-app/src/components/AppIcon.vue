@@ -18,6 +18,8 @@ const icons: Record<string, string[]> = {
   tablet: ['M6 2h12a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Z', 'M11 18h2'],
   smartphone: ['M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Z', 'M11 18h2'],
   minus: ['M5 12h14'],
+  maximize: ['M5 5h14v14H5Z'],
+  restore: ['M8 8h11v11H8Z', 'M16 8V5H5v11h3'],
   fit: ['M8 3H5a2 2 0 0 0-2 2v3', 'M16 3h3a2 2 0 0 1 2 2v3', 'M8 21H5a2 2 0 0 1-2-2v-3', 'M16 21h3a2 2 0 0 0 2-2v-3'],
   eye: ['M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z', 'M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z'],
   save: ['M5 3h12l4 4v14H3V3h2Z', 'M7 3v6h9V3', 'M7 21v-8h10v8'],

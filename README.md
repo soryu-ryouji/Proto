@@ -13,7 +13,8 @@
 - 桌面、平板、手机三种画布尺寸，画布缩放与适应窗口。
 - 页面预览，预览中的输入框可直接输入。
 - Go 服务保存和读取项目；服务不可用时降级到浏览器本地存储。
-- Electron 桌面窗口，以及可开关的局域网共享。
+- Electron 自绘桌面顶栏，支持拖动、最小化、最大化/还原和关闭。
+- 可开关的局域网共享。
 
 当前版本是单项目、单页面原型，不包含登录、多人实时协同、撤销重做、组件嵌套和代码导出。多人同时编辑时，后保存的内容会覆盖先保存的内容。
 
@@ -115,6 +116,16 @@ go vet ./...
 ```
 
 测试截图输出到 `docs/images/editor.png`，结果输出到 `tools/smoke-result.json`。
+
+`tools/smoke-shell.cjs` 是独立 Electron 桌面壳测试，覆盖自绘按钮、顶栏拖动区域、最大化、还原和关闭。关闭后还会验证其启动的 Go 服务已清理：
+
+```powershell
+# 避免与正在运行的应用端口冲突时使用独立端口
+$env:PROTO_SERVER_PORT = '3211'
+.\proto-app\node_modules\electron\dist\electron.exe .\tools\smoke-shell.cjs
+```
+
+顶栏截图输出到 `docs/images/titlebar.png`，结果输出到 `tools/shell-smoke-result.json`。
 
 ## 应用图标
 

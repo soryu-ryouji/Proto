@@ -1,8 +1,17 @@
 /// <reference types="vite/client" />
 
+interface ProtoWindowControls {
+  minimize(): Promise<void>
+  toggleMaximize(): Promise<boolean>
+  isMaximized(): Promise<boolean>
+  close(): Promise<void>
+  onMaximizeChange(callback: (maximized: boolean) => void): () => void
+}
+
 interface ProtoDesktopInfo {
   readonly isDesktop: true
   readonly platform: string
+  readonly windowControls: ProtoWindowControls
   readonly versions: {
     readonly electron?: string
     readonly chrome?: string

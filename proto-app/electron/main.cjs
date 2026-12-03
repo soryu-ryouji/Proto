@@ -1,10 +1,13 @@
-const { app, BrowserWindow, dialog } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain } = require('electron');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const net = require('node:net');
 const path = require('node:path');
 
-const SERVER_PORT = 3210;
+const SERVER_PORT = Number(process.env.PROTO_SERVER_PORT || 3210);
+if (!Number.isInteger(SERVER_PORT) || SERVER_PORT < 1 || SERVER_PORT > 65535) {
+  throw new Error(`无效的 PROTO_SERVER_PORT：${process.env.PROTO_SERVER_PORT}`);
+}
 const SERVER_ADDRESS = `:${SERVER_PORT}`;
 const SERVER_ORIGIN = `http://127.0.0.1:${SERVER_PORT}`;
 const HEALTH_URL = `${SERVER_ORIGIN}/api/health`;
@@ -217,6 +220,30 @@ async function ensureServer() {
   await waitForServer(state);
 }
 
+function windowFromEvent(event) {
+  return BrowserWindow.fromWebContents(event.sender);
+}
+
+ipcMain.handle('proto:window-minimize', (event) => {
+  windowFromEvent(event)?.minimize();
+});
+
+ipcMain.handle('proto:window-toggle-maximize', (event) => {
+  const window = windowFromEvent(event);
+  if (!window) return false;
+  if (window.isMaximized()) window.unmaximize();
+  else window.maximize();
+  return window.isMaximized();
+});
+
+ipcMain.handle('proto:window-is-maximized', (event) => {
+  return windowFromEvent(event)?.isMaximized() ?? false;
+});
+
+ipcMain.handle('proto:window-close', (event) => {
+  windowFromEvent(event)?.close();
+});
+
 function createMainWindow() {
   const windowIcon = app.isPackaged
     ? path.join(process.resourcesPath, 'web', 'icon.png')
@@ -231,6 +258,8 @@ function createMainWindow() {
     backgroundColor: '#f5f6f8',
     title: 'Proto',
     icon: windowIcon,
+    frame: false,
+    resizable: true,
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -243,6 +272,13 @@ function createMainWindow() {
   mainWindow.once('ready-to-show', () => {
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.show();
   });
+  const sendMaximizeState = () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('proto:window-maximize-changed', mainWindow.isMaximized());
+    }
+  };
+  mainWindow.on('maximize', sendMaximizeState);
+  mainWindow.on('unmaximize', sendMaximizeState);
   mainWindow.on('closed', () => {
     mainWindow = null;
   });

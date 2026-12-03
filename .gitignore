@@ -9,3 +9,4 @@ proto-server/data/
 .DS_Store
 Thumbs.db
 tools/smoke-result.json
+tools/shell-smoke-result.json
