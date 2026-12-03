@@ -1,13 +1,26 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { copyLayers, descendants, moveLayers, type Placement } from './utils/layers'
+import {captureLayers,insertLayers,layerMime,pasteLayers,readLayers} from './utils/layerClipboard'
+import RenameInput from './components/RenameInput.vue'
+import AnimationTimeline from './components/AnimationTimeline.vue'
+import EventBindingsPanel from './components/EventBindingsPanel.vue'
+import { binding, playAction, remapTargets, replacePageTarget } from './utils/events'
+import { timeline, track } from './utils/motion'
+import { validProject } from './utils/projectFormat'
+import {openProjectFile,writeProjectFile,type ProjectFile} from './utils/projectFiles'
+import QRCode from 'qrcode'
+import { watch, computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef } from 'vue'
 import AppIcon from './components/AppIcon.vue'
 import CanvasBoard from './components/CanvasBoard.vue'
 import ComponentLibrary from './components/ComponentLibrary.vue'
 import PropertiesPanel from './components/PropertiesPanel.vue'
 import {
+  createId,
   createElement,
   createStarterProject,
-  duplicateElement,
+  createEmptyProject,
+  layerName,
+
   VIEWPORTS,
 } from './data/defaults'
 import { resizeElementsForCanvas } from './utils/anchors'
@@ -25,7 +38,10 @@ import type {
   CanvasPatch,
   ComponentType,
   NetworkState,
+  InteractionSource,
   Project,
+  Page,
+  ProtoElement,
   SaveStatus,
   UpdateElementPayload,
   ViewportName,
@@ -33,14 +49,219 @@ import type {
 
 const project = reactive<Project>(createStarterProject())
 const selectedId = ref<string | null>(null)
-const viewport = ref<ViewportName>('desktop')
-const previewMode = ref(false)
+const viewport = computed(() => (Object.keys(VIEWPORTS) as ViewportName[]).find(key =>
+  VIEWPORTS[key].width === page.value.canvas.width && VIEWPORTS[key].height === page.value.canvas.height
+))
+const presentation = location.pathname === '/present' || !['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)
+const previewMode = ref(presentation)
+const activePage = ref(project.startPage)
+const page = computed(() => project.pages.find(p => p.id === activePage.value) || project.pages[0])
+const multi = ref<string[]>([])
+const tab = ref('组件')
+const backStack: string[] = []
+let editPage = ''
+const past = ref<string[]>([])
+const future = ref<string[]>([])
+let previous = ''
+let gesture = false
+let recorded = false
+function historyState() {
+  return JSON.stringify({ project, page: activePage.value })
+}
+function beginGesture() { gesture = true; recorded = false }
+function endGesture() { gesture = false }
+function restore(redo: boolean) {
+  const from = redo ? future : past
+  const to = redo ? past : future
+  const snapshot = from.value.pop()
+  if (!snapshot) return
+  to.value.push(historyState())
+  const state = JSON.parse(snapshot)
+  Object.assign(project, state.project)
+  selectPage(state.page)
+  revision++
+  fileDirty.value=true
+  saveStatus.value = 'unsaved'
+  previous = historyState()
+}
+function selectPage(id: string) {
+  activePage.value = id
+  selectLayer(null)
+  previous = historyState()
+}
+function selectLayer(id: string | null, additive = false) {
+  const ids = additive ? [...multi.value] : []
+  if (id && !ids.includes(id)) ids.push(id)
+  else if (id) ids.splice(ids.indexOf(id), 1)
+  multi.value = ids
+  selectedId.value = ids.at(-1) || null
+}
+function newPage(copy: boolean) {
+  const source = page.value
+  const id = createId()
+  const next: Page = { id, name: copy ? source.name + ' 副本' : '页面 ' + (project.pages.length + 1),
+    canvas: { ...source.canvas }, elements: copy ? copyLayers(source.elements, 0).map(el => {
+      replacePageTarget(el, source.id, id)
+      return el
+    }) : [] }
+  if(copy && source.bindings){
+    next.bindings=JSON.parse(JSON.stringify(source.bindings))
+    remapTargets(next,new Map(source.elements.map((el,i)=>[el.id,next.elements[i].id])))
+    replacePageTarget(next,source.id,id)
+  }
+  project.pages.push(next)
+  activePage.value = id
+  selectLayer(null)
+  markDirty()
+}
+function renamePage(event:Event){
+  const input=event.target as HTMLInputElement
+  page.value.name=input.value.trim() || page.value.name
+  input.value=page.value.name
+  markDirty()
+}
+function removePage() {
+  if (project.pages.length < 2) return
+  const id = page.value.id
+  project.pages = project.pages.filter(p => p.id !== id)
+  if (project.startPage === id) project.startPage = project.pages[0].id
+  project.pages.forEach(p=>replacePageTarget(p,id,''))
+  for (const elements of [...project.pages.map(p => p.elements), ...project.components.map(c => c.parts)]) {
+    for (const el of elements) replacePageTarget(el, id, '')
+  }
+  activePage.value = project.startPage
+  selectLayer(null)
+  markDirty()
+}
+function navigate(action?: string) {
+  if (!previewMode.value || !action) return
+  if (action === 'back') activePage.value = backStack.pop() || activePage.value
+  else if (project.pages.some(p => p.id === action) && action !== activePage.value) {
+    backStack.push(activePage.value)
+    activePage.value = action
+  }
+}
+function setSelection(ids: string[]) {
+  multi.value = ids
+  selectedId.value = ids.at(-1) || null
+}
+function placeLayers(ids: string[], target: ProtoElement, placement: Placement) {
+  page.value.elements = moveLayers(page.value.elements, ids, target, placement)
+  markDirty()
+}
+function translate(ids: string[], dx: number, dy: number) {
+  for (const el of descendants(page.value.elements, ids)) {
+    el.x += dx
+    el.y += dy
+  }
+  markDirty()
+}
+const libraryHover = ref(false)
+function hoverLibrary(active: boolean) {
+  libraryHover.value = active
+  if (active) tab.value = '组件'
+}
+function makeComponent() {
+  const id = createId()
+  const parts = descendants(page.value.elements, multi.value).map(el => {
+    el.componentId = id
+    el.partId = createId()
+    return JSON.parse(JSON.stringify(el)) as ProtoElement
+  })
+  if (!parts.length) return
+  const partIds=new Set(parts.map(part=>part.id))
+  for(const part of parts)for(const b of part.bindings || [])for(const a of b.actions){
+    if(a.kind==='play')for(const [slot,target] of Object.entries(a.targets))if(!partIds.has(target))delete a.targets[slot]
+  }
+  project.components.push({ id, name: layerName(parts[0]), parts })
+  markDirty()
+}
+function insertComponent(parts: ProtoElement[]) {
+  const copies = copyLayers(parts)
+  page.value.elements.push(...copies)
+  multi.value = copies.map(el => el.id)
+  selectedId.value = copies[0].id
+  markDirty()
+}
+const demoError = ref(false)
 const loading = ref(true)
 const isSaving = ref(false)
+const renamingComponent=ref<string|null>(null)
+const fileBusy = ref(false)
+const fileDirty = ref(false)
+const documentVersion=ref(0)
+const libraryPanel=ref<InstanceType<typeof ComponentLibrary>|null>(null)
+const currentFile = shallowRef<ProjectFile|null>(null)
+const fileMenu = ref<HTMLDetailsElement|null>(null)
+function closeFileMenu(){if(fileMenu.value)fileMenu.value.open=false}
+function replaceDocument(next:Project,file:ProjectFile|null){
+  documentVersion.value++
+  Object.assign(project,next)
+  currentFile.value=file
+  previewMode.value=false
+  editRef.value=null
+  renamingComponent.value=null
+  shareOpen.value=false
+  backStack.length=0
+  selectPage(project.startPage)
+  past.value=[];future.value=[]
+  revision++
+  fileDirty.value=false
+  saveStatus.value=file?'saved':'unsaved'
+}
+function confirmReplace(){
+  return !fileDirty.value || window.confirm('当前项目有未保存的更改。放弃这些更改并切换项目？')
+}
+function newDocument(){
+  closeFileMenu()
+  if(fileBusy.value||isSaving.value||loading.value||!confirmReplace())return
+  replaceDocument(createEmptyProject(),null)
+}
+async function openDocument(){
+  closeFileMenu()
+  if(fileBusy.value||isSaving.value||loading.value)return
+  fileBusy.value=true
+  try{
+    const result=await openProjectFile()
+    if(!result)return
+    const next=normalizeProject(JSON.parse(result.text.replace(/^\uFEFF/,'')))
+    if(!validProject(next))throw new Error('不是有效的 Proto 项目文件')
+    next.timelines??=[]
+    if(confirmReplace())replaceDocument(next,result.file)
+  }catch(error){if(!(error instanceof DOMException && error.name==='AbortError'))notify('打开失败：'+errorMessage(error),'error')}
+  finally{fileBusy.value=false}
+}
+async function saveDocument(asCopy=false){
+  closeFileMenu()
+  if(fileBusy.value||isSaving.value||loading.value)return
+  ensureProjectName()
+  fileBusy.value=true
+  const version=revision
+  const snapshot=JSON.parse(JSON.stringify(project)) as Project
+  snapshot.updatedAt=new Date().toISOString()
+  try{
+    const file=await writeProjectFile(snapshot,asCopy?null:currentFile.value)
+    if(!file)return
+    currentFile.value=file
+    fileDirty.value=revision!==version
+    await persistProject(snapshot,version)
+  }catch(error){if(!(error instanceof DOMException && error.name==='AbortError'))notify('文件保存失败：'+errorMessage(error),'error')}
+  finally{fileBusy.value=false}
+}
 const saveStatus = ref<SaveStatus>('unsaved')
 const shareOpen = ref(false)
 const sharing = ref(false)
 const networkUrls = ref<string[]>([])
+const qrCode = ref('')
+watch(() => networkUrls.value[0], async (url, _, onCleanup) => {
+  let active = true
+  onCleanup(() => { active = false })
+  qrCode.value = ''
+  if (url) {
+    const image = await QRCode.toDataURL(url, { width: 168, margin: 4 })
+    if (active) qrCode.value = image
+  }
+})
 const networkAvailable = ref(true)
 const networkUpdating = ref(false)
 const shareContainer = ref<HTMLElement | null>(null)
@@ -53,8 +274,46 @@ const toast = ref<{ message: string; type: ToastType } | null>(null)
 let revision = 0
 let toastTimer: ReturnType<typeof setTimeout> | undefined
 
+const timelineBoard = ref<InstanceType<typeof CanvasBoard> | null>(null)
+const editRef=ref<{source:string;b:string;a:string}|null>(null)
+function showAnimation(source:string,b:string,a:string){
+  editRef.value={source,b,a}
+  timelineBoard.value?.openTimeline()
+}
+const animations=computed(()=>{
+  const entries=[]
+  for(const source of [page.value,...page.value.elements] as InteractionSource[]){
+    for(const b of source.bindings || [])for(const a of b.actions){
+      if(a.kind!=='play')continue
+      const asset=project.timelines.find(t=>t.id===a.timeline)
+      if(asset)entries.push({source,b,a,asset,key:[source.id,b.id,a.id].join('/')})
+    }
+  }
+  return entries
+})
+const editing=computed(()=>animations.value.find(e=>e.source.id===editRef.value?.source&&e.b.id===editRef.value.b&&e.a.id===editRef.value.a) ||
+  animations.value.find(e=>e.source.id===(selectedId.value || page.value.id)) || animations.value[0])
+function timelineChange(){timelineBoard.value?.reset();markDirty()}
+watch(()=>editing.value?.key,()=>{if(!previewMode.value)timelineBoard.value?.reset()})
+function newTimeline(){
+  const source:InteractionSource=selectedElement.value||page.value
+  const slot=selectedElement.value?'self':'图层 1'
+  const asset=timeline('动画 '+(project.timelines.length+1),[track(slot,'opacity',0,1)])
+  const a=playAction(asset,slot==='self'?{}:{[slot]:page.value.elements[0]?.id||''})
+  const trigger=selectedElement.value?'click':'pageenter'
+  const b=source.bindings?.find(item=>item.trigger===trigger&&!item.from)||binding(trigger)
+  if(!source.bindings?.includes(b))(source.bindings??=[]).push(b)
+  b.actions.push(a)
+  project.timelines.push(asset)
+  timelineChange()
+  showAnimation(source.id,b.id,a.id)
+}
+function audition(at:number,animate:boolean){
+  const ctx=editing.value
+  if(ctx)timelineBoard.value?.audition(ctx.asset,ctx.a,ctx.source,at,animate)
+}
 const selectedElement = computed(() => (
-  project.elements.find((element) => element.id === selectedId.value) || null
+  page.value.elements.find((element) => element.id === selectedId.value) || null
 ))
 
 const saveStatusText = computed(() => ({
@@ -97,48 +356,58 @@ function ensureProjectName(): void {
 }
 
 function markDirty(): void {
+  const current = historyState()
+  if (current === previous) return
+  if (previous && (!gesture || !recorded)) {
+    past.value.push(previous)
+    if (past.value.length > 80) past.value.shift()
+    future.value = []
+    recorded = true
+  }
+  previous = current
   revision += 1
+  fileDirty.value=true
   if (!isSaving.value) saveStatus.value = 'unsaved'
 }
 
-function validProject(value: unknown): value is Project {
-  if (!value || typeof value !== 'object') return false
-  const candidate = value as Partial<Project>
-  return Boolean(
-    typeof candidate.id === 'string'
-    && typeof candidate.name === 'string'
-    && candidate.canvas
-    && Number.isFinite(candidate.canvas.width)
-    && Number.isFinite(candidate.canvas.height)
-    && typeof candidate.canvas.background === 'string'
-    && Array.isArray(candidate.elements),
-  )
+function normalizeProject(value: unknown): unknown {
+  if (!value || typeof value !== 'object') return value
+  if ('pages' in value) return value
+  if ('canvas' in value && 'elements' in value && Array.isArray(value.elements)) {
+    const { canvas, elements, ...metadata } = value
+    return { ...metadata, startPage: 'home', components: [], pages: [{ id: 'home', name: '首页', canvas, elements }] }
+  }
+  return value
 }
-
 async function loadProject(): Promise<void> {
   loading.value = true
   let loaded: Project | null = null
   let loadedStatus: SaveStatus = 'unsaved'
 
   try {
-    const serverProject = await getProject()
+    const serverProject = normalizeProject(await getProject())
     if (validProject(serverProject)) {
       loaded = serverProject
       loadedStatus = 'saved'
     }
   } catch (error) {
-    const localProject = readLocalProject()
-    if (validProject(localProject)) {
+    const localProject = normalizeProject(readLocalProject())
+    if (!presentation && validProject(localProject)) {
       loaded = localProject
       loadedStatus = 'local'
     } else if (!(error instanceof ApiError) || error.status !== 404) {
-      notify('暂时无法连接本地服务，当前示例可先编辑，保存时会使用浏览器存储。')
+      if (!presentation) notify('暂时无法连接本地服务，当前示例可先编辑，保存时会使用浏览器存储。')
     }
   }
 
+  if (!loaded && presentation) {
+    loading.value = false
+    demoError.value = true
+    return
+  }
   if (!loaded) {
-    const localProject = readLocalProject()
-    if (validProject(localProject)) {
+    const localProject = normalizeProject(readLocalProject())
+    if (!presentation && validProject(localProject)) {
       loaded = localProject
       loadedStatus = 'local'
     } else {
@@ -146,7 +415,9 @@ async function loadProject(): Promise<void> {
     }
   }
 
+  loaded.timelines ??= []
   Object.assign(project, structuredClone(loaded))
+  selectPage(project.startPage)
   saveStatus.value = loadedStatus
   loading.value = false
 
@@ -158,14 +429,13 @@ async function loadProject(): Promise<void> {
   }
 }
 
-async function persistProject(): Promise<void> {
+async function persistProject(snapshot:Project = JSON.parse(JSON.stringify(project)), savingRevision=revision): Promise<void> {
   if (isSaving.value || loading.value) return
   if (!project.name.trim()) project.name = '未命名原型'
 
   isSaving.value = true
   saveStatus.value = 'saving'
-  const savingRevision = revision
-  const snapshot = JSON.parse(JSON.stringify(project)) as Project
+  if (!snapshot.name.trim()) snapshot.name = project.name
 
   try {
     const saved = await saveProject(snapshot)
@@ -195,7 +465,7 @@ async function persistProject(): Promise<void> {
 function addComponent(payload: ComponentType | AddComponentOptions): void {
   const options = typeof payload === 'string' ? { type: payload } : payload
   const element = createElement(options.type)
-  const index = project.elements.length
+  const index = page.value.elements.length
   let x = options.x ?? 72 + (index % 6) * 22
   let y = options.y ?? 72 + (index % 6) * 22
 
@@ -204,15 +474,15 @@ function addComponent(payload: ComponentType | AddComponentOptions): void {
     y -= element.height / 2
   }
 
-  element.x = clamp(Math.round(x), 0, project.canvas.width - element.width)
-  element.y = clamp(Math.round(y), 0, project.canvas.height - element.height)
-  project.elements.push(element)
-  selectedId.value = element.id
+  element.x = clamp(Math.round(x), 0, page.value.canvas.width - element.width)
+  element.y = clamp(Math.round(y), 0, page.value.canvas.height - element.height)
+  page.value.elements.push(element)
+  selectLayer(element.id)
   markDirty()
 }
 
 function updateElement({ id, patch }: UpdateElementPayload): void {
-  const element = project.elements.find((item) => item.id === id)
+  const element = page.value.elements.find((item) => item.id === id)
   if (!element) return
   const sanitized: UpdateElementPayload['patch'] = { ...patch }
   const numericKeys = ['x', 'y', 'width', 'height', 'fontSize', 'borderRadius'] as const
@@ -225,11 +495,29 @@ function updateElement({ id, patch }: UpdateElementPayload): void {
     }
   }
 
-  if ('width' in sanitized) sanitized.width = clamp(Number(sanitized.width), 20, project.canvas.width)
-  if ('height' in sanitized) sanitized.height = clamp(Number(sanitized.height), 20, project.canvas.height)
+  if ('width' in sanitized) sanitized.width = clamp(Number(sanitized.width), 20, page.value.canvas.width)
+  if ('height' in sanitized) sanitized.height = clamp(Number(sanitized.height), element.type === 'line' ? 1 : 20, page.value.canvas.height)
   if ('fontSize' in sanitized) sanitized.fontSize = clamp(Number(sanitized.fontSize), 8, 96)
   if ('borderRadius' in sanitized) sanitized.borderRadius = clamp(Number(sanitized.borderRadius), 0, 100)
 
+  if (element.componentId) {
+    const shared = { ...sanitized }
+    for (const key of ['x', 'y', 'text', 'name', 'bindings', 'initialState', 'disabledState', 'layout'] as const) delete shared[key]
+    const group = project.components.find(c => c.id === element.componentId)
+    const targets = [...(group?.parts || []), ...project.pages.flatMap(p => p.elements)]
+    for (const target of targets) {
+      if (target.componentId === element.componentId && target.partId === element.partId) Object.assign(target, shared)
+    }
+  }
+  if (sanitized.x !== undefined || sanitized.y !== undefined) {
+    const dx = (sanitized.x ?? element.x) - element.x
+    const dy = (sanitized.y ?? element.y) - element.y
+    for (const child of descendants(page.value.elements, [id])) {
+      if (child === element) continue
+      child.x += dx
+      child.y += dy
+    }
+  }
   Object.assign(element, sanitized)
   markDirty()
 }
@@ -247,8 +535,8 @@ function updateCanvas(patch: CanvasPatch): void {
     else delete sanitized.height
   }
   const previous = {
-    width: project.canvas.width,
-    height: project.canvas.height,
+    width: page.value.canvas.width,
+    height: page.value.canvas.height,
   }
   const next = {
     width: sanitized.width ?? previous.width,
@@ -256,56 +544,62 @@ function updateCanvas(patch: CanvasPatch): void {
   }
 
   if (next.width !== previous.width || next.height !== previous.height) {
-    const resized = resizeElementsForCanvas(project.elements, previous, next)
+    const resized = resizeElementsForCanvas(page.value.elements, previous, next)
     resized.forEach((element, index) => {
-      Object.assign(project.elements[index], element)
+      Object.assign(page.value.elements[index], element)
     })
   }
 
-  Object.assign(project.canvas, sanitized)
+  Object.assign(page.value.canvas, sanitized)
   markDirty()
 }
 
 function changeViewport(name: ViewportName): void {
   const preset = VIEWPORTS[name]
   if (!preset) return
-  viewport.value = name
   updateCanvas({ width: preset.width, height: preset.height })
 }
 
 function duplicateSelected(): void {
   if (!selectedElement.value) return
-  const copy = duplicateElement(selectedElement.value)
-  copy.x = clamp(copy.x, 0, project.canvas.width - copy.width)
-  copy.y = clamp(copy.y, 0, project.canvas.height - copy.height)
-  project.elements.push(copy)
-  selectedId.value = copy.id
+  const source=descendants(page.value.elements,multi.value)
+  setSelection(insertLayers(page.value,source,multi.value,20,true))
   markDirty()
 }
 
 function deleteSelected(): void {
   if (!selectedElement.value) return
-  const index = project.elements.findIndex((element) => element.id === selectedId.value)
-  project.elements.splice(index, 1)
-  selectedId.value = null
+  const removed = new Set(descendants(page.value.elements, multi.value).map(el => el.id))
+  page.value.elements = page.value.elements.filter(el => !removed.has(el.id))
+  selectLayer(null)
   markDirty()
 }
 
 function togglePreview(): void {
+  if (presentation) return
+  if (!previewMode.value) editPage = activePage.value
+  activePage.value = previewMode.value ? editPage : project.startPage
+  backStack.length = 0
+  selectLayer(null)
   previewMode.value = !previewMode.value
+  previous = historyState()
   selectedId.value = null
   shareOpen.value = false
 }
 
 function updateNetworkState(state: NetworkState): void {
   sharing.value = Boolean(state.enabled)
-  networkUrls.value = Array.isArray(state.urls) ? state.urls : []
+  networkUrls.value = Array.isArray(state.urls) ? state.urls.map(url => url + '/present') : []
 }
 
 async function toggleSharing(): Promise<void> {
-  if (networkUpdating.value) return
+  if (networkUpdating.value || fileBusy.value || isSaving.value) return
   networkUpdating.value = true
   try {
+    if (!sharing.value) {
+      await persistProject()
+      if (saveStatus.value !== 'saved') throw new Error('请先将项目保存到本机服务')
+    }
     updateNetworkState(await setNetwork(!sharing.value))
     networkAvailable.value = true
     notify(sharing.value ? '局域网共享已开启，其他设备现在可以打开链接。' : '局域网共享已关闭。')
@@ -333,28 +627,77 @@ async function copyText(value: string): Promise<void> {
   notify('链接已复制，可发送到同一局域网内的设备。')
 }
 
+function layerShortcutAllowed(target: EventTarget | null) {
+  if (previewMode.value || presentation || loading.value || fileBusy.value) return false
+  return !(target instanceof Element && (target.closest('input,textarea,select:not([data-page-picker]),.bindings,.timeline,.asset-picker') ||
+    (target instanceof HTMLElement && target.isContentEditable)))
+}
+function copySelection(event: ClipboardEvent) {
+  if (event.defaultPrevented || !event.clipboardData || !layerShortcutAllowed(event.target) || !selectedElement.value) return
+  const cut = event.type === 'cut'
+  const layers = captureLayers(project,page.value,multi.value,cut)
+  event.clipboardData.setData(layerMime,JSON.stringify(layers))
+  event.clipboardData.setData('text/plain',layers.fragment.pages[0].elements.map(layerName).join('\n'))
+  event.preventDefault()
+  if(cut)deleteSelected()
+}
+let lastPaste: {id:string; page:Page; count:number} | null = null
+function pasteSelection(event: ClipboardEvent) {
+  if (event.defaultPrevented || !event.clipboardData || !layerShortcutAllowed(event.target)) return
+  const data = readLayers(event.clipboardData.getData(layerMime))
+  if(!data)return
+  event.preventDefault()
+  const count = lastPaste?.id===data.id && lastPaste.page===page.value ? lastPaste.count+1 : 0
+  const samePage = data.fragment.id===project.id && data.fragment.startPage===page.value.id
+  const offset = 20 * (count + (samePage && !data.cut ? 1 : 0))
+  setSelection(pasteLayers(project,page.value,data,offset))
+  lastPaste={id:data.id,page:page.value,count}
+  markDirty()
+}
+
 function handleKeydown(event: KeyboardEvent): void {
+  if (presentation || event.defaultPrevented || event.isComposing) return
   const modifier = event.ctrlKey || event.metaKey
-  if (modifier && event.key.toLowerCase() === 's') {
+  const key=event.key.toLowerCase()
+  if(!previewMode.value && modifier && ['s','n','o'].includes(key)){
     event.preventDefault()
-    void persistProject()
+    if(document.activeElement instanceof HTMLInputElement)document.activeElement.blur()
+    if(key==='s')void saveDocument(event.shiftKey)
+    else if(key==='n')newDocument()
+    else void openDocument()
     return
   }
-
   if (event.key === 'Escape') {
-    if (shareOpen.value) shareOpen.value = false
+    if(fileMenu.value?.open)closeFileMenu()
+    else if (shareOpen.value) shareOpen.value = false
     else if (previewMode.value) togglePreview()
-    else selectedId.value = null
+    else selectLayer(null)
     return
   }
 
   const target = event.target
-  if (target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA'].includes(target.tagName))) return
+  if (target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))) return
 
+  if (!previewMode.value && modifier && ['z', 'y'].includes(event.key.toLowerCase())) {
+    event.preventDefault()
+    restore(event.shiftKey || event.key.toLowerCase() === 'y')
+    return
+  }
+  if(!previewMode.value && event.key==='F2' && selectedId.value){
+    event.preventDefault()
+    libraryPanel.value?.rename(selectedId.value)
+    return
+  }
+  if (target instanceof HTMLElement && target.closest('.bindings,.timeline,.asset-picker')) return
+  if (modifier && !event.shiftKey && !event.altKey && key==='a' && layerShortcutAllowed(target)){
+    event.preventDefault()
+    setSelection(page.value.elements.map(el=>el.id))
+    return
+  }
   if ((event.key === 'Delete' || event.key === 'Backspace') && selectedElement.value && !previewMode.value) {
     event.preventDefault()
     deleteSelected()
-  } else if (modifier && event.key.toLowerCase() === 'd' && selectedElement.value && !previewMode.value) {
+  } else if (modifier && !event.shiftKey && !event.altKey && key === 'd' && selectedElement.value && layerShortcutAllowed(target)) {
     event.preventDefault()
     duplicateSelected()
   } else if (selectedElement.value && !previewMode.value && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) {
@@ -371,6 +714,7 @@ function handleKeydown(event: KeyboardEvent): void {
 }
 
 function closeShareOnOutsideClick(event: PointerEvent): void {
+  if(fileMenu.value?.open && event.target instanceof Node && !fileMenu.value.contains(event.target))closeFileMenu()
   if (shareOpen.value && shareContainer.value && event.target instanceof Node && !shareContainer.value.contains(event.target)) {
     shareOpen.value = false
   }
@@ -390,8 +734,8 @@ function closeWindow(): void {
 }
 
 function warnBeforeUnload(event: BeforeUnloadEvent): void {
-  if (isDesktop) return
-  if (saveStatus.value === 'unsaved' || saveStatus.value === 'saving') {
+  if (presentation) return
+  if (fileDirty.value || fileBusy.value) {
     event.preventDefault()
     event.returnValue = ''
   }
@@ -407,6 +751,12 @@ onMounted(() => {
       isMaximized.value = maximized
     })
   }
+  window.addEventListener('pointerdown', beginGesture, true)
+  window.addEventListener('pointerup', endGesture, true)
+  window.addEventListener('pointercancel', endGesture, true)
+  window.addEventListener('copy', copySelection)
+  window.addEventListener('cut', copySelection)
+  window.addEventListener('paste', pasteSelection)
   window.addEventListener('keydown', handleKeydown)
   window.addEventListener('pointerdown', closeShareOnOutsideClick)
   window.addEventListener('beforeunload', warnBeforeUnload)
@@ -415,6 +765,12 @@ onMounted(() => {
 onBeforeUnmount(() => {
   stopMaximizeListener?.()
   clearTimeout(toastTimer)
+  window.removeEventListener('pointerdown', beginGesture, true)
+  window.removeEventListener('pointerup', endGesture, true)
+  window.removeEventListener('pointercancel', endGesture, true)
+  window.removeEventListener('copy', copySelection)
+  window.removeEventListener('cut', copySelection)
+  window.removeEventListener('paste', pasteSelection)
   window.removeEventListener('keydown', handleKeydown)
   window.removeEventListener('pointerdown', closeShareOnOutsideClick)
   window.removeEventListener('beforeunload', warnBeforeUnload)
@@ -423,7 +779,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="app-shell" :class="{ 'preview-mode': previewMode }">
-    <header class="topbar" @dblclick.self="toggleWindowMaximize">
+    <header v-if="!presentation" class="topbar" @dblclick.self="toggleWindowMaximize">
       <div class="brand-area" @dblclick="toggleWindowMaximize">
         <div class="brand-mark">P</div>
         <span class="brand-name">Proto</span>
@@ -445,12 +801,20 @@ onBeforeUnmount(() => {
         </div>
         <span v-if="!previewMode" class="save-status" :class="`status-${saveStatus}`">
           <AppIcon :name="saveStatusIcon" :size="11" />
-          {{ saveStatusText }}
+          {{ currentFile ? currentFile.name + (fileDirty ? ' · 有未保存更改' : ' · 已保存') : fileDirty ? '有未保存的文件更改' : saveStatusText }}
         </span>
       </div>
 
       <div class="topbar-actions">
         <template v-if="!previewMode">
+          <details ref="fileMenu" class="file-menu"><summary class="toolbar-button">文件</summary><div class="file-commands">
+            <button @click="newDocument" :disabled="fileBusy || isSaving">新建项目 <kbd>Ctrl N</kbd></button>
+            <button @click="openDocument" :disabled="fileBusy || isSaving">打开项目… <kbd>Ctrl O</kbd></button>
+            <button @click="saveDocument()" :disabled="fileBusy || isSaving">保存 <kbd>Ctrl S</kbd></button>
+            <button @click="saveDocument(true)" :disabled="fileBusy || isSaving">另存为… <kbd>Ctrl Shift S</kbd></button>
+          </div></details>
+          <button class="toolbar-button" :disabled="!past.length" @click="restore(false)">撤销</button>
+          <button class="toolbar-button" :disabled="!future.length" @click="restore(true)">重做</button>
           <div ref="shareContainer" class="share-container">
             <button
               class="toolbar-button share-trigger"
@@ -471,7 +835,7 @@ onBeforeUnmount(() => {
                 <span class="popover-icon"><AppIcon name="share" :size="19" /></span>
                 <div>
                   <h3>局域网共享</h3>
-                  <p>让同一网络内的设备查看和编辑</p>
+
                 </div>
               </div>
 
@@ -492,7 +856,8 @@ onBeforeUnmount(() => {
               </div>
 
               <div v-if="sharing" class="share-link-area">
-                <label>访问链接</label>
+                <img v-if="qrCode" :src="qrCode" alt="演示二维码" width="168" height="168" />
+                <label>只读演示链接</label>
                 <div class="share-link-field">
                   <AppIcon name="link" :size="15" />
                   <input :value="networkUrls[0] || '未检测到局域网地址'" readonly />
@@ -504,15 +869,12 @@ onBeforeUnmount(() => {
                 <p v-if="!networkUrls.length">请检查网络连接后重新打开此面板。</p>
               </div>
 
-              <div class="sharing-note">
-                <AppIcon name="info" :size="14" />
-                <span>首次开启可能需要允许 Windows 防火墙访问。同时编辑时，后保存的内容会覆盖先保存的内容。</span>
-              </div>
+
             </div>
           </div>
 
           <span class="toolbar-divider"></span>
-          <button class="toolbar-button save-button" type="button" :disabled="isSaving" @click="persistProject">
+          <button class="toolbar-button save-button" type="button" :disabled="fileBusy || isSaving" @click="saveDocument()">
             <AppIcon name="save" :size="16" />
             {{ isSaving ? '保存中' : '保存' }}
           </button>
@@ -544,33 +906,57 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
-    <div class="workspace" :class="{ 'preview-workspace': previewMode }">
-      <ComponentLibrary
-        v-if="!previewMode"
-        :elements="project.elements"
-        :selected-id="selectedId"
-        @add="addComponent"
-        @select="selectedId = $event"
-      />
-      <CanvasBoard
-        :project="project"
+    <div v-if="demoError" class="loading-overlay">演示尚未发布或无法连接</div>
+    <div v-else class="workspace" :class="{ 'preview-workspace': previewMode }">
+      <ComponentLibrary ref="libraryPanel" :key="documentVersion" v-if="!previewMode" :elements="page.elements" :multi="multi" :selected-id="selectedId" :library-hover="libraryHover" @rename="(id,name)=>updateElement({id,patch:{name}})" @place="placeLayers" @add="addComponent" @select="selectLayer">
+        <template #pages>
+          <div class="inspector-tools">
+            <div class="segments"><button v-for="label in ['页面','组件']"  :data-component-drop="label === '组件' ? true : undefined" :key="label" :class="{current: tab === label}" @click="tab = label">{{ label }}</button></div>
+            <select data-page-picker aria-label="当前页面" :value="page.id" @change="selectPage(($event.target as HTMLSelectElement).value)">
+              <option v-for="p in project.pages" :key="p.id" :value="p.id">{{ p.id === project.startPage ? '★ ' : '' }}{{ p.name }}</option>
+            </select>
+            <template v-if="tab === '页面'">
+              <label class="page-name-field">页面名称<input aria-label="页面名称" :value="page.name" maxlength="120" @keydown.enter="!$event.isComposing && ($event.target as HTMLInputElement).blur()" @change="renamePage" /></label>
+              <div class="commands"><button @click="newPage(false)">新建</button><button @click="newPage(true)">复制</button><button :disabled="project.pages.length === 1" @click="removePage">删除</button><button :disabled="project.startPage === page.id" @click="project.startPage = page.id; markDirty()">设为起始页</button></div>
+            </template>
+          </div>
+        </template>
+        <template v-if="tab === '组件'" #library>
+          <div v-if="project.components.length" class="inspector-tools"><strong>我的组件</strong>
+            <div v-for="c in project.components" :key="c.id" class="component-entry">
+              <RenameInput v-if="renamingComponent===c.id" :value="c.name" label="可复用组件名称" @finish="(name)=>{renamingComponent=null;c.name=name;markDirty()}" />
+              <template v-else><button @click="insertComponent(c.parts)">{{c.name}}</button><button aria-label="重命名组件" title="重命名组件" @click="renamingComponent=c.id"><AppIcon name="pencil" :size="14"/></button></template>
+            </div>
+          </div>
+        </template>
+      </ComponentLibrary>
+      <CanvasBoard ref="timelineBoard" v-if="!loading"
+        :multi="multi" @selection="setSelection" @translate="translate" @library-hover="hoverLibrary" @create-component="makeComponent"
+        :timelines="project.timelines" :key="documentVersion+':'+page.id" :project="page" @activate="navigate"
         :selected-id="selectedId"
         :preview="previewMode"
         :viewport="viewport"
-        @select="selectedId = $event"
+        @select="selectLayer"
         @update-element="updateElement"
         @add="addComponent"
-        @update:viewport="changeViewport"
-      />
+        @update:viewport="changeViewport">
+        <template #timeline="{time,playing}">
+          <div class="asset-picker"><select v-if="editing" aria-label="编辑动画绑定" :value="editing.key" @change="showAnimation(...(($event.target as HTMLSelectElement).value.split('/') as [string,string,string]))">
+            <option v-for="entry in animations" :key="entry.key" :value="entry.key">{{ entry.source.id===page.id?page.name:layerName(page.elements.find(el=>el.id===entry.source.id)!) }} · {{entry.asset.name}}</option>
+          </select><button @click="newTimeline">＋ 动画</button></div>
+          <AnimationTimeline v-if="editing" :key="editing.key" :asset="editing.asset" :action="editing.a" :source="editing.source" :page="page" :time="time" :playing="playing" @audition="audition" @change="timelineChange" @reset="timelineBoard?.reset()" />
+        </template>
+      </CanvasBoard>
       <PropertiesPanel
         v-if="!previewMode"
         :element="selectedElement"
-        :canvas="project.canvas"
+        :canvas="page.canvas"
         @update-element="updateElement"
         @update-canvas="updateCanvas"
         @duplicate="duplicateSelected"
-        @delete="deleteSelected"
-      />
+        @delete="deleteSelected">
+        <EventBindingsPanel :key="selectedId || page.id" :source="selectedElement || page" :page="page" :pages="project.pages" :library="project.timelines" :selection="page.elements.filter(el=>multi.includes(el.id))" @change="timelineChange" @edit="showAnimation" />
+      </PropertiesPanel>
     </div>
 
     <div v-if="loading" class="loading-overlay">
@@ -590,6 +976,24 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.component-entry{display:flex;gap:4px}.component-entry button:first-child{flex:1;min-width:0;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}.page-name-field{display:grid;gap:4px}
+
+.file-menu{position:relative}.file-menu summary{cursor:pointer;list-style:none}.file-commands{position:absolute;top:100%;right:0;z-index:30;min-width:190px;padding:5px;background:white;border:1px solid var(--line);border-radius:8px;box-shadow:0 5px 18px #0002}
+.file-commands button{display:flex;width:100%;justify-content:space-between;align-items:center;border:0;background:white;padding:7px 9px;border-radius:5px;color:inherit;font-size:12px}
+.file-commands button:hover{background:#eef4fe}.file-commands kbd{font-size:10px;color:var(--text-light)}
+
+.asset-picker{display:flex;gap:8px;padding:8px 14px;background:white;border-top:1px solid var(--line)}
+.asset-picker select,.asset-picker button{max-width:80%;min-width:0;font-size:11px;padding:4px 7px;border:1px solid var(--line);border-radius:6px;background:white}
+
+.inspector-tools {display:grid; gap:8px; padding:12px; font-size:12px;}
+.inspector-tools select,.inspector-tools input,.inspector-tools button {min-width:0; border:1px solid #dedee3; border-radius:7px; background:white; padding:6px; color:inherit; font:inherit;}
+.inspector-tools button:disabled {opacity:.4}
+.segments,.commands {display:flex; flex-wrap:wrap; gap:4px}
+.segments button {flex:1}
+.segments .current {background:#e8efff;color:#1458bd}
+.app-shell.preview-mode {min-width:0}
+.workspace.preview-workspace {grid-template-columns:minmax(0,1fr)}
+
 .app-shell {
   display: flex;
   height: 100vh;

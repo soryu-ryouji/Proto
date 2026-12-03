@@ -1,31 +1,58 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
+import RenameInput from './RenameInput.vue'
 import AppIcon from './AppIcon.vue'
-import { COMPONENT_TYPES } from '../data/defaults'
+import { layerRows, type Placement } from '../utils/layers'
+import { COMPONENT_TYPES, isShape, layerName } from '../data/defaults'
 import type { ComponentType, ProtoElement } from '../types'
 
 const props = withDefaults(defineProps<{
+  libraryHover: boolean
   elements: ProtoElement[]
+  multi: string[]
   selectedId?: string | null
 }>(), {
   selectedId: null,
 })
 
 const emit = defineEmits<{
+  rename: [id:string,name:string]
+  place: [ids: string[], target: ProtoElement, placement: Placement]
   add: [type: ComponentType]
-  select: [id: string]
+  select: [id: string, additive: boolean]
 }>()
-const orderedElements = computed(() => [...props.elements].reverse())
-
-function componentLabel(type: ComponentType): string {
-  return COMPONENT_TYPES.find((item) => item.type === type)?.label || type
+const orderedElements = computed(() => layerRows(props.elements))
+const indicator = ref<{ id: string; placement: Placement } | null>(null)
+let dragged: string[] = []
+function startLayer(event: DragEvent, id: string) {
+  if (!event.dataTransfer) return
+  dragged = props.multi.includes(id) ? props.multi : [id]
+  event.dataTransfer.effectAllowed = 'move'
+  event.dataTransfer.setData('application/x-proto-layer', id)
+}
+function overLayer(event: DragEvent, id: string) {
+  if (!dragged.length) return
+  event.preventDefault()
+  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  const ratio = (event.clientY - rect.top) / rect.height
+  const placement = ratio < .25 ? 'above' : ratio > .75 ? 'below' : 'inside'
+  indicator.value = { id, placement }
+}
+function endLayer() {
+  dragged = []
+  indicator.value = null
+}
+function dropLayer(el: ProtoElement) {
+  if (indicator.value?.id === el.id) emit('place', dragged, el, indicator.value.placement)
+  endLayer()
 }
 
-function elementName(element: ProtoElement): string {
-  const text = element.text?.split('\n')[0]
-  return text || componentLabel(element.type)
+const renaming=ref<string|null>(null)
+defineExpose({rename(id:string){renaming.value=id}})
+function endRename(el:ProtoElement,name:string){
+  renaming.value=null
+  if(name!==layerName(el))emit('rename',el.id,name)
 }
-
 function elementIcon(element: ProtoElement): string {
   return COMPONENT_TYPES.find((item) => item.type === element.type)?.icon || 'layers'
 }
@@ -40,14 +67,17 @@ function startDrag(event: DragEvent, type: ComponentType): void {
 
 <template>
   <aside class="library-panel">
-    <section class="library-section">
+    <slot name="pages" />
+    <section class="library-section" data-component-drop :class="{receiving: libraryHover}" v-if="$slots.library">
+      <slot name="library" />
+      <template v-for="group in [false, true]" :key="String(group)">
       <div class="section-heading">
-        <h2>基础组件</h2>
-        <span>点击或拖入画布</span>
+        <h2>{{ group ? '基础图形' : '基础组件' }}</h2>
+
       </div>
       <div class="component-grid">
         <button
-          v-for="component in COMPONENT_TYPES"
+          v-for="component in COMPONENT_TYPES.filter(item => isShape(item.type) === group)"
           :key="component.type"
           class="component-card"
           type="button"
@@ -58,11 +88,11 @@ function startDrag(event: DragEvent, type: ComponentType): void {
           <span class="component-icon"><AppIcon :name="component.icon" :size="21" /></span>
           <span class="component-copy">
             <strong>{{ component.label }}</strong>
-            <small>{{ component.description }}</small>
+
           </span>
-          <AppIcon class="add-icon" name="plus" :size="15" />
         </button>
       </div>
+      </template>
     </section>
 
     <section class="layers-section">
@@ -71,17 +101,22 @@ function startDrag(event: DragEvent, type: ComponentType): void {
         <span class="count-badge">{{ elements.length }}</span>
       </div>
       <div v-if="orderedElements.length" class="layer-list">
-        <button
-          v-for="element in orderedElements"
-          :key="element.id"
-          class="layer-item"
-          :class="{ active: selectedId === element.id }"
+        <template v-for="{el: element, depth} in orderedElements" :key="element.id">
+        <RenameInput v-if="renaming===element.id" :value="layerName(element)" label="图层名称" @finish="endRename(element,$event)" />
+        <button v-else @dblclick="renaming=element.id" @keydown.f2.stop.prevent="renaming=element.id"
+          class="layer-item" draggable="true"
+          :style="{paddingLeft: (10 + depth * 14) + 'px'}"
+          :data-placement="indicator?.id === element.id ? indicator.placement : undefined"
+          @dragstart="startLayer($event, element.id)" @dragover="overLayer($event, element.id)"
+          @drop.stop.prevent="dropLayer(element)" @dragend="endLayer"
+          :class="{ active: selectedId === element.id || multi.includes(element.id) }"
           type="button"
-          @click="emit('select', element.id)"
+          @click="emit('select', element.id, $event.shiftKey || $event.ctrlKey || $event.metaKey)"
         >
           <AppIcon :name="elementIcon(element)" :size="15" />
-          <span>{{ elementName(element) }}</span>
+          <span>{{ layerName(element) }}</span>
         </button>
+        </template>
       </div>
       <div v-else class="empty-layers">
         <AppIcon name="layers" :size="24" />
@@ -89,14 +124,20 @@ function startDrag(event: DragEvent, type: ComponentType): void {
       </div>
     </section>
 
-    <div class="library-tip">
-      <AppIcon name="cursor" :size="16" />
-      <span>选中组件后拖动，方向键可微调位置</span>
-    </div>
+    <slot name="layers" />
   </aside>
 </template>
 
 <style scoped>
+.library-panel {overflow:auto}
+.library-panel .library-section {padding:12px}
+.library-section.receiving {background:#edf5ff; outline:2px solid #007aff; outline-offset:-3px}
+.library-panel .component-card {flex-direction:row; align-items:center; padding:7px; gap:5px}
+.library-panel .component-grid + .section-heading {margin-top:14px}
+.layer-item[data-placement="above"] {box-shadow:inset 0 2px #007aff}
+.layer-item[data-placement="below"] {box-shadow:inset 0 -2px #007aff}
+.layer-item[data-placement="inside"] {outline:2px solid #007aff;outline-offset:-2px}
+
 .library-panel {
   display: flex;
   min-height: 0;

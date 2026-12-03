@@ -8,10 +8,15 @@ const props = defineProps({
 })
 
 const icons: Record<string, string[]> = {
+  pencil: ['m4 16 12-12 4 4L8 20l-5 1 1-5Z','m14 6 4 4'],
   text: ['M4 6V4h16v2', 'M12 4v16', 'M8 20h8'],
   button: ['M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Z', 'M9 12h6'],
   input: ['M4 6h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1Z', 'M8 9v6'],
   image: ['M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Z', 'm3 17 5-5 4 4 3-3 6 5', 'M16.5 7.5h.01'],
+  rectangle: ['M3 5h18v14H3Z'],
+  ellipse: ['M21 12a9 7 0 1 1-18 0 9 7 0 1 1 18 0Z'],
+  triangle: ['m12 3 10 17H2Z'],
+  line: ['M3 12h18'],
   layers: ['m12 3 9 5-9 5-9-5 9-5Z', 'm3 12 9 5 9-5', 'm3 16 9 5 9-5'],
   plus: ['M12 5v14', 'M5 12h14'],
   monitor: ['M4 3h16a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z', 'M8 21h8', 'M12 18v3'],

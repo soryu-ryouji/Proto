@@ -2,19 +2,30 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { CSSProperties } from 'vue'
 import AppIcon from './AppIcon.vue'
-import { COMPONENT_TYPES, VIEWPORTS } from '../data/defaults'
+
+
+import { useMotionPlayer } from '../utils/useMotionPlayer'
+import {createDispatcher,lineage} from '../utils/events'
+import { descendants } from '../utils/layers'
+import { isShape, COMPONENT_TYPES, VIEWPORTS } from '../data/defaults'
 import type {
   AddComponentOptions,
   ComponentType,
   NormalizedAnchors,
-  Project,
+  Page,
   ProtoElement,
+  Trigger,
+  InteractionSource,
+  Timeline,
+  PlayAction,
   UpdateElementPayload,
   ViewportName,
 } from '../types'
 
 const props = withDefaults(defineProps<{
-  project: Project
+  multi: string[]
+  timelines: Timeline[]
+  project: Page
   selectedId?: string | null
   preview?: boolean
   viewport?: ViewportName
@@ -25,7 +36,12 @@ const props = withDefaults(defineProps<{
 })
 
 const emit = defineEmits<{
-  select: [id: string | null]
+  selection: [ids: string[]]
+  translate: [ids: string[], dx: number, dy: number]
+  libraryHover: [active: boolean]
+  createComponent: []
+  activate: [action?: string]
+  select: [id: string | null, additive?: boolean]
   'update-element': [payload: UpdateElementPayload]
   add: [payload: AddComponentOptions]
   'update:viewport': [viewport: ViewportName]
@@ -33,13 +49,48 @@ const emit = defineEmits<{
 const viewportElement = ref<HTMLElement | null>(null)
 const artboardElement = ref<HTMLElement | null>(null)
 const zoom = ref(0.8)
-let dragState: {
-  id: string
-  startX: number
-  startY: number
-  originX: number
-  originY: number
-} | null = null
+const drag = ref<{ ids: string[]; startX: number; startY: number; dx: number; dy: number; over: boolean } | null>(null)
+const marquee = ref<{ x: number; y: number; endX: number; endY: number; initial: string[] } | null>(null)
+const box = computed(() => {
+  const m = marquee.value
+  return m && { left: Math.min(m.x,m.endX), top: Math.min(m.y,m.endY), width: Math.abs(m.x-m.endX), height: Math.abs(m.y-m.endY) }
+})
+function boardPoint(event: PointerEvent) {
+  const rect = artboardElement.value!.getBoundingClientRect()
+  return { x:(event.clientX-rect.left)/zoom.value, y:(event.clientY-rect.top)/zoom.value }
+}
+function beginBox(event: PointerEvent) {
+  if (props.preview || event.button !== 0) return
+  artboardElement.value?.focus({preventScroll:true})
+  const {x,y} = boardPoint(event)
+  const initial = event.shiftKey ? [...props.multi] : []
+  marquee.value = {x,y,endX:x,endY:y,initial}
+  emit('selection', initial)
+  ;(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
+}
+function moveBox(event: PointerEvent) {
+  const m = marquee.value
+  if (!m) return
+  const p = boardPoint(event)
+  m.endX = p.x
+  m.endY = p.y
+  const b = box.value!
+  const hits = props.project.elements.filter(el => el.x < b.left+b.width && el.x+el.width > b.left && el.y < b.top+b.height && el.y+el.height > b.top)
+  emit('selection', [...new Set([...m.initial, ...hits.map(el=>el.id)])])
+}
+let resizeStart: { id: string; x: number; y: number; width: number; height: number } | null = null
+function beginResize(event: PointerEvent, element: ProtoElement) {
+  if (event.button !== 0 || props.preview) return
+  resizeStart = { id: element.id, x: event.clientX, y: event.clientY, width: element.width, height: element.height }
+  ;(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
+}
+function resize(event: PointerEvent) {
+  if (!resizeStart) return
+  emit('update-element', { id: resizeStart.id, patch: {
+    width: resizeStart.width + (event.clientX - resizeStart.x) / zoom.value,
+    height: resizeStart.height + (event.clientY - resizeStart.y) / zoom.value,
+  } })
+}
 let resizeObserver: ResizeObserver | undefined
 let anchorDragState: {
   axis: 'x' | 'y'
@@ -110,17 +161,22 @@ const artboardStyle = computed<CSSProperties>(() => ({
 
 function elementStyle(element: ProtoElement, index: number): CSSProperties {
   return {
-    left: `${element.x}px`,
-    top: `${element.y}px`,
+    left: `${element.x + (drag.value?.ids.includes(element.id) ? drag.value.dx : 0)}px`,
+    top: `${element.y + (drag.value?.ids.includes(element.id) ? drag.value.dy : 0)}px`,
     width: `${element.width}px`,
     height: `${element.height}px`,
+    zIndex: index + 1,
+  }
+}
+function visualStyle(element: ProtoElement): CSSProperties {
+  return {
+    ...player.style(element.id),
     color: element.color,
-    background: element.background,
+    background: isShape(element.type) ? 'transparent' : element.background,
     borderRadius: `${element.borderRadius || 0}px`,
     fontSize: `${element.fontSize || 14}px`,
     textAlign: element.textAlign || 'left',
     border: element.type === 'input' ? `1px solid ${element.borderColor || '#cbd5e1'}` : undefined,
-    zIndex: index + 1,
   }
 }
 
@@ -132,43 +188,89 @@ function selectElement(id: string | null): void {
   if (!props.preview) emit('select', id)
 }
 
+const timelineOpen = ref(false)
+const player=useMotionPlayer(id=>props.project.elements.some(el=>el.id===id))
+const dispatch=createDispatcher(()=>props.project,()=>props.timelines,player.play,target=>emit('activate',target))
+function reset(){dispatch.reset();player.reset()}
+function openTimeline(){timelineOpen.value=true;player.reset()}
+function audition(t:Timeline,a:PlayAction,source:InteractionSource,at:number,animate:boolean){player.audition(t,a,source,at,animate)}
+defineExpose({openTimeline,reset,audition})
+function startPageMotion(){
+  reset()
+  if(props.preview)dispatch.dispatch([props.project],'pageenter')
+}
+watch(()=>props.preview,startPageMotion,{flush:'post'})
+onMounted(startPageMotion)
+onBeforeUnmount(dispatch.reset)
+function hover(event:PointerEvent,el:ProtoElement,type:'pointerenter'|'pointerleave'){
+  if(!props.preview||event.pointerType==='touch')return
+  const other=event.relatedTarget instanceof Element?event.relatedTarget.closest<HTMLElement>('[data-layer-id]')?.dataset.layerId:undefined
+  const shared=new Set(lineage(props.project.elements,other).map(item=>item.id))
+  const crossed=lineage(props.project.elements,el.id).filter(item=>!shared.has(item.id))
+  dispatch.dispatch(crossed,type,true)
+}
+let pressedPointer:number|undefined
+function trigger(el:ProtoElement,type:Trigger){
+  if(props.preview)dispatch.dispatch(lineage(props.project.elements,el.id),type)
+}
+function press(event: PointerEvent, el: ProtoElement) {
+  if (!props.preview) return startDrag(event, el)
+  if (event.button !== 0) return
+  pressedPointer = event.pointerId
+  trigger(el, 'pointerdown')
+}
+function release(event: PointerEvent, el: ProtoElement) {
+  if (!props.preview) return stopDrag(event)
+  if (event.button !== 0 || pressedPointer !== event.pointerId) return
+  pressedPointer = undefined
+  trigger(el, 'pointerup')
+}
+function keyboardClickable(el: ProtoElement) {
+  return props.preview && el.type !== 'button' && el.type !== 'input' && lineage(props.project.elements,el.id).some(source=>dispatch.resolve(source,'click'))
+}
 function startDrag(event: PointerEvent, element: ProtoElement): void {
   if (props.preview || event.button !== 0) return
   event.preventDefault()
-  selectElement(element.id)
-  dragState = {
-    id: element.id,
-    startX: event.clientX,
-    startY: event.clientY,
-    originX: element.x,
-    originY: element.y,
+  artboardElement.value?.focus({preventScroll:true})
+  if (event.shiftKey || event.ctrlKey || event.metaKey) {
+    emit('select', element.id, true)
+    return
   }
+  const ids = props.multi.includes(element.id) ? props.multi : [element.id]
+  if (!props.multi.includes(element.id)) selectElement(element.id)
+  drag.value = {ids: descendants(props.project.elements, ids).map(el => el.id), startX:event.clientX, startY:event.clientY, dx:0, dy:0, over:false}
   ;(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
 }
 
-function moveElement(event: PointerEvent): void {
-  if (!dragState || props.preview) return
-  const element = props.project.elements.find((item) => item.id === dragState?.id)
-  if (!element || !dragState) return
-
-  const x = dragState.originX + (event.clientX - dragState.startX) / zoom.value
-  const y = dragState.originY + (event.clientY - dragState.startY) / zoom.value
-  emit('update-element', {
-    id: element.id,
-    patch: {
-      x: Math.max(0, Math.min(x, props.project.canvas.width - element.width)),
-      y: Math.max(0, Math.min(y, props.project.canvas.height - element.height)),
-    },
-  })
-}
-
-function stopDrag(event: PointerEvent): void {
-  if (!dragState) return
-  dragState = null
-  const target = event.currentTarget as HTMLElement
-  if (target.hasPointerCapture(event.pointerId)) {
-    target.releasePointerCapture(event.pointerId)
+function moveElement(event: PointerEvent) {
+  const state = drag.value
+  if (!state) return
+  const over = Boolean(document.elementFromPoint(event.clientX,event.clientY)?.closest('[data-component-drop]'))
+  if (state.over !== over) emit('libraryHover', over)
+  state.over = over
+  const moving = props.project.elements.filter(el => state.ids.includes(el.id))
+  const stationary = props.project.elements.filter(el => !state.ids.includes(el.id))
+  function delta(axis: 'x'|'y', size: 'width'|'height', distance: number) {
+    if (distance === 0) return 0
+    const low = Math.min(...moving.map(el=>el[axis]))
+    const high = Math.max(...moving.map(el=>el[axis]+el[size]))
+    const offsets = stationary.flatMap(el=>[el[axis]-low,el[axis]+el[size]-high])
+    const snap = offsets.reduce((best,n)=>Math.abs(n-distance)<Math.abs(best-distance)?n:best, Infinity)
+    const value = !event.altKey && Math.abs(snap-distance)*zoom.value < 5 ? snap : distance
+    return Math.round(Math.max(-low, Math.min(value, props.project.canvas[size]-high)))
   }
+  state.dx = delta('x','width',(event.clientX-state.startX)/zoom.value)
+  state.dy = delta('y','height',(event.clientY-state.startY)/zoom.value)
+}
+function stopDrag(event: PointerEvent) {
+  const state = drag.value
+  if (!state) return
+  if (event.type !== 'pointercancel') {
+    if (document.elementFromPoint(event.clientX,event.clientY)?.closest('[data-component-drop]')) emit('createComponent')
+    else if (state.dx || state.dy) emit('translate',state.ids,state.dx,state.dy)
+  }
+  emit('libraryHover',false)
+  drag.value = null
 }
 
 function startAnchorDrag(
@@ -260,14 +362,14 @@ function changeZoom(amount: number): void {
 async function fitZoom(): Promise<void> {
   await nextTick()
   if (!viewportElement.value) return
-  const horizontalSpace = viewportElement.value.clientWidth - 96
-  const verticalSpace = viewportElement.value.clientHeight - 96
+  const horizontalSpace = viewportElement.value.clientWidth - (props.preview ? 0 : 96)
+  const verticalSpace = viewportElement.value.clientHeight - (props.preview ? 0 : 96)
   const nextZoom = Math.min(
     horizontalSpace / props.project.canvas.width,
     verticalSpace / props.project.canvas.height,
     1,
   )
-  zoom.value = Math.max(0.25, Math.round(nextZoom * 20) / 20)
+  zoom.value = props.preview ? nextZoom : Math.max(0.25, Math.round(nextZoom * 20) / 20)
 }
 
 watch(
@@ -288,7 +390,7 @@ onBeforeUnmount(() => resizeObserver?.disconnect())
 
 <template>
   <main class="canvas-panel" :class="{ 'is-preview': preview }">
-    <div class="canvas-toolbar">
+    <div v-if="!preview" class="canvas-toolbar">
       <div class="device-switch" aria-label="设备尺寸">
         <button
           v-for="(preset, key) in VIEWPORTS"
@@ -303,6 +405,7 @@ onBeforeUnmount(() => resizeObserver?.disconnect())
         </button>
       </div>
 
+      <button class="timeline-toggle" :aria-expanded="timelineOpen" @click="timelineOpen=!timelineOpen; reset()">时间轴</button>
       <span class="canvas-size">{{ project.canvas.width }} × {{ project.canvas.height }}</span>
 
       <div class="zoom-control">
@@ -323,55 +426,69 @@ onBeforeUnmount(() => resizeObserver?.disconnect())
       <div class="artboard-scaler" :style="scaledSize">
         <div
           ref="artboardElement"
+          :tabindex="preview ? undefined : -1"
           class="artboard"
           :class="{ 'preview-board': preview }"
           :style="artboardStyle"
           @dragover.prevent
           @drop.prevent="dropComponent"
-          @pointerdown="selectElement(null)"
+          @pointerdown.self="beginBox" @pointermove="moveBox" @pointerup="marquee = null" @pointercancel="marquee = null"
         >
           <div
             v-for="(element, index) in project.elements"
             :key="element.id"
             class="canvas-element"
-            :class="[`element-${element.type}`, { selected: selectedId === element.id && !preview }]"
+            :class="[`element-${element.type}`, { selected: multi.includes(element.id) && !preview }]"
             :style="elementStyle(element, index)"
-            @pointerdown.stop="startDrag($event, element)"
+             :role="keyboardClickable(element) ? 'button' : undefined"
+            :tabindex="keyboardClickable(element) ? 0 : undefined"
+            @keydown.enter.self="keyboardClickable(element) && trigger(element, 'click')"
+            @keydown.space.self.prevent="keyboardClickable(element) && trigger(element, 'click')"
+            :data-layer-id="element.id"
+            @pointerenter="hover($event,element,'pointerenter')" @pointerleave="hover($event,element,'pointerleave')"
+            @pointerdown.stop="press($event, element)"
             @pointermove="moveElement"
-            @pointerup="stopDrag"
-            @pointercancel="stopDrag"
-            @click.stop="selectElement(element.id)"
+            @pointerup="release($event, element)"
+            @pointercancel="pressedPointer = undefined; stopDrag($event)"
+            @click.stop="trigger(element, 'click')"
           >
+            <button v-if="selectedId === element.id && !preview" class="size-handle" aria-label="调整宽高"
+              @pointerdown.stop.prevent="beginResize($event, element)" @pointermove.stop="resize"
+              @pointerup.stop="resizeStart = null" @pointercancel.stop="resizeStart = null" />
             <span v-if="selectedId === element.id && !preview" class="selection-label">
-              {{ componentLabel(element.type) }}
+              {{ element.name || componentLabel(element.type) }}
             </span>
 
-            <div v-if="element.type === 'text'" class="text-content">{{ element.text }}</div>
+            <div class="motion-visual" :style="visualStyle(element)">
+              <div v-if="isShape(element.type)" class="shape-fill" :class="element.type" :style="{ background:element.background, borderRadius:element.type === 'ellipse' ? '50%' : element.borderRadius+'px' }" />
+              <div v-else-if="element.type === 'text'" class="text-content">{{ element.text }}</div>
 
-            <button v-else-if="element.type === 'button'" class="button-content" type="button" :tabindex="preview ? 0 : -1">
-              {{ element.text }}
-            </button>
+              <button v-else-if="element.type === 'button'" class="button-content" type="button" :tabindex="preview ? 0 : -1">
+                {{ element.text }}
+              </button>
 
-            <input
-              v-else-if="element.type === 'input'"
-              class="input-content"
-              type="text"
-              :placeholder="element.text"
-              :readonly="!preview"
-              :tabindex="preview ? 0 : -1"
-              :style="{ textAlign: element.textAlign }"
-            />
+              <input
+                v-else-if="element.type === 'input'"
+                class="input-content"
+                type="text"
+                :placeholder="element.text"
+                :readonly="!preview"
+                :tabindex="preview ? 0 : -1"
+                :style="{ textAlign: element.textAlign }"
+              />
 
-            <div v-else-if="element.type === 'image'" class="image-content">
-              <img v-if="element.src" :src="element.src" :alt="element.text" draggable="false" />
-              <div v-else class="image-placeholder">
-                <AppIcon name="image" :size="30" :stroke-width="1.4" />
-                <span>{{ element.text }}</span>
+              <div v-else-if="element.type === 'image'" class="image-content">
+                <img v-if="element.src" :src="element.src" :alt="element.text" draggable="false" />
+                <div v-else class="image-placeholder">
+                  <AppIcon name="image" :size="30" :stroke-width="1.4" />
+                  <span>{{ element.text }}</span>
+                </div>
               </div>
             </div>
           </div>
 
-          <template v-if="anchorGuides.handles.length">
+          <div v-if="box" class="selection-box" :style="{left:box.left+'px',top:box.top+'px',width:box.width+'px',height:box.height+'px'}" />
+          <template v-if="anchorGuides.handles.length && multi.length === 1 && !drag">
             <svg
               class="anchor-guides"
               :viewBox="`0 0 ${project.canvas.width} ${project.canvas.height}`"
@@ -407,7 +524,8 @@ onBeforeUnmount(() => resizeObserver?.disconnect())
       </div>
     </div>
 
-    <div class="canvas-statusbar">
+    <slot v-if="timelineOpen && !preview" name="timeline" :time="player.time.value" :playing="player.playing.value" />
+    <div v-if="!preview" class="canvas-statusbar">
       <span v-if="preview"><span class="preview-dot"></span> 正在预览 {{ VIEWPORTS[viewport].label }}页面</span>
       <span v-else>拖动组件调整位置 · 右侧编辑属性</span>
       <span v-if="!preview"><kbd>Delete</kbd> 删除 <kbd>Ctrl</kbd> + <kbd>S</kbd> 保存</span>
@@ -417,6 +535,17 @@ onBeforeUnmount(() => resizeObserver?.disconnect())
 </template>
 
 <style scoped>
+.motion-visual {width:100%;height:100%;min-width:0}
+.timeline-toggle {padding:5px 8px;border:1px solid var(--line);border-radius:6px;background:white;color:var(--text-secondary);font:inherit;font-size:11px;white-space:nowrap}
+.timeline-toggle[aria-expanded=true] {color:#007aff;background:#eef5ff}
+
+.selection-box {position:absolute; z-index:2000; pointer-events:none; border:1px solid #007aff; background:rgb(0 122 255 / 12%)}
+.shape-fill {width:100%;height:100%;pointer-events:none}
+.triangle {clip-path:polygon(50% 0,100% 100%,0 100%)}
+.artboard {touch-action:none}
+
+.size-handle { position:absolute; z-index:2; right:0; bottom:0; width:10px; height:10px; padding:0; border:1px solid #0a84ff; border-radius:3px; background:white; cursor:nwse-resize; touch-action:none; }
+.is-preview .canvas-viewport { padding: 0; }
 .canvas-panel {
   display: flex;
   min-width: 0;
@@ -467,12 +596,10 @@ onBeforeUnmount(() => resizeObserver?.disconnect())
 }
 
 .canvas-size {
-  position: absolute;
-  left: 50%;
+  margin-inline: auto;
   color: var(--text-light);
   font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
   font-size: 10px;
-  transform: translateX(-50%);
 }
 
 .zoom-control {
@@ -691,6 +818,7 @@ onBeforeUnmount(() => resizeObserver?.disconnect())
   outline: none !important;
 }
 
+.preview-board [role="button"],
 .preview-board .element-button,
 .preview-board .button-content {
   cursor: pointer;

@@ -29,7 +29,7 @@ body,
 }
 
 body {
-  min-width: 860px;
+  min-width: 0;
 }
 
 button,

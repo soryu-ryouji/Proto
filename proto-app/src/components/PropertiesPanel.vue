@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import AppIcon from './AppIcon.vue'
-import { COMPONENT_TYPES } from '../data/defaults'
+import { layerName, isShape } from '../data/defaults'
 import {
   layoutFieldValue,
   patchLayoutField,
@@ -10,7 +10,6 @@ import {
 import type {
   CanvasPatch,
   CanvasSettings,
-  ComponentType,
   ElementPatch,
   LayoutMode,
   NormalizedAnchors,
@@ -182,8 +181,12 @@ function updateCanvasNumber(key: 'width' | 'height', event: Event): void {
   if (Number.isFinite(value)) emit('update-canvas', { [key]: value })
 }
 
-function labelFor(type: ComponentType): string {
-  return COMPONENT_TYPES.find((item) => item.type === type)?.label || '组件'
+function renameLayer(event:Event){
+  if(!props.element)return
+  const input=event.target as HTMLInputElement
+  const name=input.value.trim() || layerName(props.element)
+  input.value=name
+  if(name!==layerName(props.element))update('name',name)
 }
 </script>
 
@@ -192,17 +195,18 @@ function labelFor(type: ComponentType): string {
     <template v-if="element">
       <div class="properties-header">
         <div>
-          <span class="eyebrow">已选中</span>
-          <h2>{{ labelFor(element.type) }}组件</h2>
+          <span class="eyebrow">图层名称</span>
+          <input class="layer-name-field" aria-label="所选图层名称" :value="layerName(element)" maxlength="120" @keydown.enter="!$event.isComposing && ($event.target as HTMLInputElement).blur()" @change="renameLayer" />
         </div>
         <span class="component-type">{{ element.type }}</span>
       </div>
 
       <div class="properties-scroll">
-        <section class="property-section">
+        <slot />
+        <section v-if="!isShape(element.type)" class="property-section">
           <h3>内容</h3>
           <label class="field-label">
-            <span>{{ element.type === 'input' ? '占位提示' : element.type === 'image' ? '替代文本' : '文本' }}</span>
+            <span>{{ isShape(element.type) ? '图层名称' : element.type === 'input' ? '占位提示' : element.type === 'image' ? '替代文本' : '文本' }}</span>
             <textarea
               :value="element.text"
               :rows="element.type === 'text' ? 3 : 2"
@@ -237,7 +241,7 @@ function labelFor(type: ComponentType): string {
             </label>
             <label class="number-field">
               <span>{{ verticalStretches ? '底' : '高' }}</span>
-              <input type="number" :min="verticalStretches ? undefined : 20" :value="Math.round(geometryValue(verticalEndField))" @input="updateGeometry(verticalEndField, $event)" />
+              <input type="number" :min="verticalStretches ? undefined : element.type === 'line' ? 1 : 20" :value="Math.round(geometryValue(verticalEndField))" @input="updateGeometry(verticalEndField, $event)" />
             </label>
           </div>
         </section>
@@ -271,8 +275,8 @@ function labelFor(type: ComponentType): string {
 
         <section class="property-section">
           <h3>外观</h3>
-          <div class="number-grid style-numbers">
-            <label class="number-field">
+          <div v-if="!isShape(element.type) || element.type === 'rectangle'" class="number-grid style-numbers">
+            <label v-if="!isShape(element.type)" class="number-field">
               <span>字号</span>
               <input type="number" min="8" max="96" :value="element.fontSize" @input="updateNumber('fontSize', $event)" />
             </label>
@@ -282,7 +286,7 @@ function labelFor(type: ComponentType): string {
             </label>
           </div>
 
-          <div class="color-row">
+          <div v-if="!isShape(element.type)" class="color-row">
             <span>文字颜色</span>
             <label class="color-field">
               <input type="color" :value="element.color" @input="update('color', inputValue($event))" />
@@ -290,7 +294,7 @@ function labelFor(type: ComponentType): string {
             </label>
           </div>
           <div v-if="element.type !== 'text'" class="color-row">
-            <span>背景颜色</span>
+            <span>{{ isShape(element.type) ? '填充颜色' : '背景颜色' }}</span>
             <label class="color-field">
               <input type="color" :value="element.background" @input="update('background', inputValue($event))" />
               <code>{{ element.background }}</code>
@@ -304,7 +308,7 @@ function labelFor(type: ComponentType): string {
             </label>
           </div>
 
-          <div v-if="element.type !== 'image'" class="alignment-row">
+          <div v-if="element.type !== 'image' && !isShape(element.type)" class="alignment-row">
             <span>对齐方式</span>
             <div class="alignment-control">
               <button
@@ -323,7 +327,7 @@ function labelFor(type: ComponentType): string {
       </div>
 
       <div class="property-actions">
-        <button type="button" @click="emit('duplicate')"><AppIcon name="duplicate" :size="15" /> 复制</button>
+        <button type="button" title="快速复制 (Ctrl/Cmd+D)" @click="emit('duplicate')"><AppIcon name="duplicate" :size="15" /> 复制</button>
         <button class="delete-action" type="button" @click="emit('delete')"><AppIcon name="trash" :size="15" /> 删除</button>
       </div>
     </template>
@@ -337,6 +341,7 @@ function labelFor(type: ComponentType): string {
         <AppIcon name="monitor" :size="20" />
       </div>
       <div class="properties-scroll">
+        <slot />
         <section class="property-section">
           <h3>页面尺寸</h3>
           <div class="number-grid">
@@ -368,7 +373,12 @@ function labelFor(type: ComponentType): string {
 </template>
 
 <style scoped>
+.properties-header > div{min-width:0}.layer-name-field{width:100%;min-width:0;border:1px solid transparent;padding:3px 0;border-radius:4px;font-family:inherit;font-weight:600;font-size:13px;color:var(--text);background:transparent;text-overflow:ellipsis}.layer-name-field:hover,.layer-name-field:focus{border-color:var(--line)}
+
 .properties-panel {
+  --panel-inset: 18px;
+  --panel-gap: 8px;
+  --panel-columns: repeat(2, minmax(0, 1fr));
   display: flex;
   min-height: 0;
   flex-direction: column;
@@ -382,7 +392,7 @@ function labelFor(type: ComponentType): string {
   flex: none;
   align-items: center;
   justify-content: space-between;
-  padding: 0 19px;
+  padding: 0 var(--panel-inset);
   color: var(--text-light);
   border-bottom: 1px solid var(--line-soft);
 }
@@ -412,6 +422,12 @@ function labelFor(type: ComponentType): string {
   text-transform: uppercase;
 }
 
+.properties-header,
+.property-actions {
+  overflow: hidden;
+  scrollbar-gutter: stable;
+}
+
 .properties-scroll {
   min-height: 0;
   flex: 1;
@@ -421,7 +437,7 @@ function labelFor(type: ComponentType): string {
 }
 
 .property-section {
-  padding: 19px;
+  padding: 18px var(--panel-inset);
   border-bottom: 1px solid var(--line-soft);
 }
 
@@ -484,8 +500,8 @@ textarea:focus,
 
 .number-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 9px;
+  grid-template-columns: var(--panel-columns);
+  gap: var(--panel-gap);
 }
 
 .number-field {
@@ -516,13 +532,19 @@ textarea:focus,
   font-variant-numeric: tabular-nums;
 }
 
+.style-numbers > :only-child {
+  grid-column: 1 / -1;
+}
+
 .style-numbers {
   margin-bottom: 16px;
 }
 
 .color-row,
 .alignment-row {
-  display: flex;
+  display: grid;
+  grid-template-columns: var(--panel-columns);
+  gap: var(--panel-gap);
   min-height: 34px;
   align-items: center;
   justify-content: space-between;
@@ -563,7 +585,7 @@ textarea:focus,
 }
 
 .color-field code {
-  min-width: 53px;
+  min-width: 0;
   color: var(--text-secondary);
   font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
   font-size: 9px;
@@ -571,10 +593,11 @@ textarea:focus,
 }
 
 .layout-heading {
-  display: flex;
+  display: grid;
+  grid-template-columns: var(--panel-columns);
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--panel-gap);
 }
 
 .layout-heading h3 {
@@ -590,8 +613,10 @@ textarea:focus,
 }
 
 .layout-mode-control button {
+  min-width: 0;
+  flex: 1;
   height: 25px;
-  padding: 0 10px;
+  padding: 0 3px;
   color: #86868b;
   background: transparent;
   border: 0;
@@ -607,15 +632,14 @@ textarea:focus,
 
 .anchor-preset-grid {
   display: grid;
-  width: max-content;
-  grid-template-columns: repeat(4, 34px);
-  gap: 6px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--panel-gap);
   margin-top: 15px;
 }
 
 .anchor-preset {
   display: grid;
-  width: 34px;
+  width: 100%;
   height: 34px;
   place-items: center;
   padding: 0;
@@ -667,7 +691,8 @@ textarea:focus,
 
 .alignment-control button {
   display: grid;
-  width: 30px;
+  flex: 1;
+  min-width: 0;
   height: 26px;
   place-items: center;
   color: var(--text-light);
@@ -685,9 +710,9 @@ textarea:focus,
 .property-actions {
   display: grid;
   flex: none;
-  grid-template-columns: 1fr 1fr;
-  gap: 9px;
-  padding: 13px 18px;
+  grid-template-columns: var(--panel-columns);
+  gap: var(--panel-gap);
+  padding: 13px var(--panel-inset);
   background: #fff;
   border-top: 1px solid var(--line);
 }
