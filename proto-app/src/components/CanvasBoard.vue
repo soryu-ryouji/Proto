@@ -6,6 +6,7 @@ import { COMPONENT_TYPES, VIEWPORTS } from '../data/defaults'
 import type {
   AddComponentOptions,
   ComponentType,
+  NormalizedAnchors,
   Project,
   ProtoElement,
   UpdateElementPayload,
@@ -40,6 +41,60 @@ let dragState: {
   originY: number
 } | null = null
 let resizeObserver: ResizeObserver | undefined
+let anchorDragState: {
+  axis: 'x' | 'y'
+  edge: 'min' | 'max' | 'both'
+} | null = null
+
+type GuideLine = { x1: number; y1: number; x2: number; y2: number }
+type AnchorHandle = {
+  key: string
+  axis: 'x' | 'y'
+  edge: 'min' | 'max' | 'both'
+  x: number
+  y: number
+}
+
+const anchorGuides = computed(() => {
+  const element = props.project.elements.find((item) => item.id === props.selectedId)
+  const lines: GuideLine[] = []
+  const handles: AnchorHandle[] = []
+  if (!element || props.preview || element.layout.mode !== 'anchors') return { lines, handles }
+
+  const { minX, minY, maxX, maxY } = element.layout.anchors
+  const anchorLeft = minX * props.project.canvas.width
+  const anchorRight = maxX * props.project.canvas.width
+  const anchorTop = minY * props.project.canvas.height
+  const anchorBottom = maxY * props.project.canvas.height
+  const centerX = element.x + element.width / 2
+  const centerY = element.y + element.height / 2
+
+  if (minX === maxX) {
+    lines.push({ x1: anchorLeft, y1: centerY, x2: centerX, y2: centerY })
+    handles.push({ key: 'x-both', axis: 'x', edge: 'both', x: anchorLeft, y: centerY })
+  } else {
+    lines.push({ x1: anchorLeft, y1: centerY, x2: element.x, y2: centerY })
+    lines.push({ x1: element.x + element.width, y1: centerY, x2: anchorRight, y2: centerY })
+    handles.push({ key: 'x-min', axis: 'x', edge: 'min', x: anchorLeft, y: centerY })
+    handles.push({ key: 'x-max', axis: 'x', edge: 'max', x: anchorRight, y: centerY })
+  }
+
+  if (minY === maxY) {
+    lines.push({ x1: centerX, y1: anchorTop, x2: centerX, y2: centerY })
+    handles.push({ key: 'y-both', axis: 'y', edge: 'both', x: centerX, y: anchorTop })
+  } else {
+    lines.push({ x1: centerX, y1: anchorTop, x2: centerX, y2: element.y })
+    lines.push({ x1: centerX, y1: element.y + element.height, x2: centerX, y2: anchorBottom })
+    handles.push({ key: 'y-min', axis: 'y', edge: 'min', x: centerX, y: anchorTop })
+    handles.push({ key: 'y-max', axis: 'y', edge: 'max', x: centerX, y: anchorBottom })
+  }
+
+  for (const handle of handles) {
+    handle.x = Math.max(10, Math.min(props.project.canvas.width - 10, handle.x))
+    handle.y = Math.max(10, Math.min(props.project.canvas.height - 10, handle.y))
+  }
+  return { lines, handles }
+})
 
 const scaledSize = computed<CSSProperties>(() => ({
   width: `${props.project.canvas.width * zoom.value}px`,
@@ -110,6 +165,70 @@ function moveElement(event: PointerEvent): void {
 function stopDrag(event: PointerEvent): void {
   if (!dragState) return
   dragState = null
+  const target = event.currentTarget as HTMLElement
+  if (target.hasPointerCapture(event.pointerId)) {
+    target.releasePointerCapture(event.pointerId)
+  }
+}
+
+function startAnchorDrag(
+  event: PointerEvent,
+  axis: 'x' | 'y',
+  edge: 'min' | 'max' | 'both',
+): void {
+  if (props.preview || event.button !== 0) return
+  event.preventDefault()
+  anchorDragState = { axis, edge }
+  ;(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
+}
+
+function moveAnchor(event: PointerEvent): void {
+  if (!anchorDragState || !artboardElement.value || !props.selectedId) return
+  const element = props.project.elements.find((item) => item.id === props.selectedId)
+  if (!element) return
+
+  const bounds = artboardElement.value.getBoundingClientRect()
+  const { axis, edge } = anchorDragState
+  const position = axis === 'x'
+    ? (event.clientX - bounds.left) / bounds.width
+    : (event.clientY - bounds.top) / bounds.height
+  const ratio = Math.max(0, Math.min(1, position))
+  const anchors: NormalizedAnchors = { ...element.layout.anchors }
+
+  if (axis === 'x') {
+    if (edge === 'both') {
+      anchors.minX = ratio
+      anchors.maxX = ratio
+    } else if (edge === 'min') {
+      anchors.minX = Math.min(ratio, anchors.maxX)
+    } else {
+      anchors.maxX = Math.max(ratio, anchors.minX)
+    }
+  } else {
+    if (edge === 'both') {
+      anchors.minY = ratio
+      anchors.maxY = ratio
+    } else if (edge === 'min') {
+      anchors.minY = Math.min(ratio, anchors.maxY)
+    } else {
+      anchors.maxY = Math.max(ratio, anchors.minY)
+    }
+  }
+
+  emit('update-element', {
+    id: element.id,
+    patch: {
+      layout: {
+        mode: 'anchors',
+        anchors,
+      },
+    },
+  })
+}
+
+function stopAnchorDrag(event: PointerEvent): void {
+  if (!anchorDragState) return
+  anchorDragState = null
   const target = event.currentTarget as HTMLElement
   if (target.hasPointerCapture(event.pointerId)) {
     target.releasePointerCapture(event.pointerId)
@@ -251,6 +370,39 @@ onBeforeUnmount(() => resizeObserver?.disconnect())
               </div>
             </div>
           </div>
+
+          <template v-if="anchorGuides.handles.length">
+            <svg
+              class="anchor-guides"
+              :viewBox="`0 0 ${project.canvas.width} ${project.canvas.height}`"
+              aria-hidden="true"
+            >
+              <line
+                v-for="(line, index) in anchorGuides.lines"
+                :key="index"
+                :x1="line.x1"
+                :y1="line.y1"
+                :x2="line.x2"
+                :y2="line.y2"
+              />
+            </svg>
+            <button
+              v-for="handle in anchorGuides.handles"
+              :key="handle.key"
+              class="anchor-handle"
+              :class="{ vertical: handle.axis === 'y' }"
+              :style="{ left: handle.x + 'px', top: handle.y + 'px' }"
+              :data-anchor-handle="handle.key"
+              type="button"
+              title="拖动锚点"
+              aria-label="拖动锚点"
+              @pointerdown.stop="startAnchorDrag($event, handle.axis, handle.edge)"
+              @pointermove="moveAnchor"
+              @pointerup="stopAnchorDrag"
+              @pointercancel="stopAnchorDrag"
+              @click.stop
+            ></button>
+          </template>
         </div>
       </div>
     </div>
@@ -488,6 +640,50 @@ onBeforeUnmount(() => resizeObserver?.disconnect())
   gap: 10px;
   border: 1px dashed #cbd5e1;
   border-radius: inherit;
+}
+
+.anchor-guides {
+  position: absolute;
+  z-index: 999;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.anchor-guides line {
+  stroke: #0a84ff;
+  stroke-width: 1.5;
+  stroke-dasharray: 5 4;
+  vector-effect: non-scaling-stroke;
+  opacity: 0.72;
+}
+
+.anchor-handle {
+  position: absolute;
+  z-index: 1000;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  background: #0a84ff;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  box-shadow: 0 1px 5px rgb(10 132 255 / 35%);
+  cursor: ew-resize;
+  touch-action: none;
+  transform: translate(-50%, -50%);
+}
+
+.anchor-handle::before {
+  position: absolute;
+  content: '';
+  inset: -6px;
+  border-radius: 50%;
+}
+
+.anchor-handle.vertical {
+  cursor: ns-resize;
 }
 
 .preview-board .canvas-element {

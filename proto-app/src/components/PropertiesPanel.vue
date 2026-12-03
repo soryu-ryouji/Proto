@@ -1,16 +1,21 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import AppIcon from './AppIcon.vue'
 import { COMPONENT_TYPES } from '../data/defaults'
+import {
+  layoutFieldValue,
+  patchLayoutField,
+  type LayoutOffsetField,
+} from '../utils/anchors'
 import type {
-  AnchorConstraints,
   CanvasPatch,
   CanvasSettings,
   ComponentType,
   ElementPatch,
-  HorizontalConstraint,
+  LayoutMode,
+  NormalizedAnchors,
   ProtoElement,
   UpdateElementPayload,
-  VerticalConstraint,
 } from '../types'
 
 const props = withDefaults(defineProps<{
@@ -28,28 +33,57 @@ const emit = defineEmits<{
 }>()
 
 type NumericElementKey = 'x' | 'y' | 'width' | 'height' | 'fontSize' | 'borderRadius'
+type HorizontalPreset = 'left' | 'center' | 'right' | 'stretch'
+type VerticalPreset = 'top' | 'center' | 'bottom' | 'stretch'
 
-type ConstraintOption<T> = {
-  value: T
+type AnchorPreset = {
+  key: string
   label: string
-  icon: string
+  horizontal: HorizontalPreset
+  vertical: VerticalPreset
+  anchors: NormalizedAnchors
 }
 
-const horizontalOptions: ConstraintOption<HorizontalConstraint>[] = [
-  { value: 'left', label: '左锚定', icon: 'anchorLeft' },
-  { value: 'center', label: '水平居中', icon: 'anchorCenterX' },
-  { value: 'right', label: '右锚定', icon: 'anchorRight' },
-  { value: 'stretch', label: '左右拉伸', icon: 'stretchX' },
-  { value: 'scale', label: '水平等比缩放', icon: 'scale' },
-]
+const horizontalPresets = [
+  { id: 'left', label: '左', point: 0 },
+  { id: 'center', label: '居中', point: 0.5 },
+  { id: 'right', label: '右', point: 1 },
+  { id: 'stretch', label: '水平拉伸', point: null },
+] as const
+const verticalPresets = [
+  { id: 'top', label: '顶部', point: 0 },
+  { id: 'center', label: '居中', point: 0.5 },
+  { id: 'bottom', label: '底部', point: 1 },
+  { id: 'stretch', label: '垂直拉伸', point: null },
+] as const
 
-const verticalOptions: ConstraintOption<VerticalConstraint>[] = [
-  { value: 'top', label: '顶部锚定', icon: 'anchorTop' },
-  { value: 'center', label: '垂直居中', icon: 'anchorCenterY' },
-  { value: 'bottom', label: '底部锚定', icon: 'anchorBottom' },
-  { value: 'stretch', label: '上下拉伸', icon: 'stretchY' },
-  { value: 'scale', label: '垂直等比缩放', icon: 'scale' },
-]
+const anchorPresets: AnchorPreset[] = verticalPresets.flatMap((vertical) => (
+  horizontalPresets.map((horizontal) => ({
+    key: `${vertical.id}-${horizontal.id}`,
+    label: `${horizontal.label} / ${vertical.label}`,
+    horizontal: horizontal.id,
+    vertical: vertical.id,
+    anchors: {
+      minX: horizontal.point ?? 0,
+      maxX: horizontal.point ?? 1,
+      minY: vertical.point ?? 0,
+      maxY: vertical.point ?? 1,
+    },
+  }))
+))
+
+const horizontalStretches = computed(() => {
+  const anchors = props.element?.layout.anchors
+  return props.element?.layout.mode === 'anchors' && anchors && anchors.minX !== anchors.maxX
+})
+const verticalStretches = computed(() => {
+  const anchors = props.element?.layout.anchors
+  return props.element?.layout.mode === 'anchors' && anchors && anchors.minY !== anchors.maxY
+})
+const horizontalStartField = computed<LayoutOffsetField>(() => horizontalStretches.value ? 'left' : 'x')
+const horizontalEndField = computed<LayoutOffsetField>(() => horizontalStretches.value ? 'right' : 'width')
+const verticalStartField = computed<LayoutOffsetField>(() => verticalStretches.value ? 'top' : 'y')
+const verticalEndField = computed<LayoutOffsetField>(() => verticalStretches.value ? 'bottom' : 'height')
 
 function inputValue(event: Event): string {
   return (event.target as HTMLInputElement | HTMLTextAreaElement | null)?.value ?? ''
@@ -68,20 +102,79 @@ function updateNumber(key: NumericElementKey, event: Event): void {
   if (Number.isFinite(value)) update(key, value)
 }
 
-function updateConstraint<Axis extends keyof AnchorConstraints>(
-  axis: Axis,
-  value: AnchorConstraints[Axis],
-): void {
+function geometryValue(field: LayoutOffsetField): number {
+  if (!props.element) return 0
+  if (props.element.layout.mode === 'scale') return props.element[field as 'x' | 'y' | 'width' | 'height']
+  return layoutFieldValue(props.element, props.canvas, field)
+}
+
+function updateGeometry(field: LayoutOffsetField, event: Event): void {
+  if (!props.element) return
+  const value = Number((event.target as HTMLInputElement).value)
+  if (!Number.isFinite(value)) return
+
+  if (props.element.layout.mode === 'scale') {
+    update(field as 'x' | 'y' | 'width' | 'height', value)
+    return
+  }
+  emit('update-element', {
+    id: props.element.id,
+    patch: patchLayoutField(props.element, props.canvas, field, value),
+  })
+}
+
+function setLayoutMode(mode: LayoutMode): void {
   if (!props.element) return
   emit('update-element', {
     id: props.element.id,
     patch: {
-      constraints: {
-        ...props.element.constraints,
-        [axis]: value,
+      layout: {
+        mode,
+        anchors: { ...props.element.layout.anchors },
       },
     },
   })
+}
+
+function isPresetActive(preset: AnchorPreset): boolean {
+  if (!props.element || props.element.layout.mode !== 'anchors') return false
+  const current = props.element.layout.anchors
+  return current.minX === preset.anchors.minX
+    && current.maxX === preset.anchors.maxX
+    && current.minY === preset.anchors.minY
+    && current.maxY === preset.anchors.maxY
+}
+
+function applyPreset(preset: AnchorPreset): void {
+  if (!props.element) return
+  emit('update-element', {
+    id: props.element.id,
+    patch: {
+      layout: {
+        mode: 'anchors',
+        anchors: { ...preset.anchors },
+      },
+    },
+  })
+}
+
+function presetMarkStyle(preset: AnchorPreset): Record<string, string> {
+  const style: Record<string, string> = {}
+  if (preset.horizontal === 'stretch') {
+    style.left = '3px'
+    style.right = '3px'
+  } else {
+    style.width = '4px'
+    style.left = preset.horizontal === 'left' ? '3px' : preset.horizontal === 'center' ? 'calc(50% - 2px)' : 'calc(100% - 7px)'
+  }
+  if (preset.vertical === 'stretch') {
+    style.top = '3px'
+    style.bottom = '3px'
+  } else {
+    style.height = '4px'
+    style.top = preset.vertical === 'top' ? '3px' : preset.vertical === 'center' ? 'calc(50% - 2px)' : 'calc(100% - 7px)'
+  }
+  return style
 }
 
 function updateCanvasNumber(key: 'width' | 'height', event: Event): void {
@@ -131,59 +224,48 @@ function labelFor(type: ComponentType): string {
           <h3>位置与尺寸</h3>
           <div class="number-grid">
             <label class="number-field">
-              <span>X</span>
-              <input type="number" min="0" :value="Math.round(element.x)" @input="updateNumber('x', $event)" />
+              <span>{{ horizontalStretches ? '左' : 'X' }}</span>
+              <input type="number" :value="Math.round(geometryValue(horizontalStartField))" @input="updateGeometry(horizontalStartField, $event)" />
             </label>
             <label class="number-field">
-              <span>Y</span>
-              <input type="number" min="0" :value="Math.round(element.y)" @input="updateNumber('y', $event)" />
+              <span>{{ verticalStretches ? '顶' : 'Y' }}</span>
+              <input type="number" :value="Math.round(geometryValue(verticalStartField))" @input="updateGeometry(verticalStartField, $event)" />
             </label>
             <label class="number-field">
-              <span>宽</span>
-              <input type="number" min="20" :value="Math.round(element.width)" @input="updateNumber('width', $event)" />
+              <span>{{ horizontalStretches ? '右' : '宽' }}</span>
+              <input type="number" :min="horizontalStretches ? undefined : 20" :value="Math.round(geometryValue(horizontalEndField))" @input="updateGeometry(horizontalEndField, $event)" />
             </label>
             <label class="number-field">
-              <span>高</span>
-              <input type="number" min="20" :value="Math.round(element.height)" @input="updateNumber('height', $event)" />
+              <span>{{ verticalStretches ? '底' : '高' }}</span>
+              <input type="number" :min="verticalStretches ? undefined : 20" :value="Math.round(geometryValue(verticalEndField))" @input="updateGeometry(verticalEndField, $event)" />
             </label>
           </div>
         </section>
 
         <section class="property-section">
-          <h3>锚点约束</h3>
-          <div class="constraint-row">
-            <span>水平</span>
-            <div class="constraint-control">
-              <button
-                v-for="option in horizontalOptions"
-                :key="option.value"
-                type="button"
-                :class="{ active: element.constraints.horizontal === option.value }"
-                :title="option.label"
-                :aria-label="option.label"
-                :data-constraint="`horizontal-${option.value}`"
-                @click="updateConstraint('horizontal', option.value)"
-              >
-                <AppIcon :name="option.icon" :size="16" />
-              </button>
+          <div class="layout-heading">
+            <h3>布局</h3>
+            <div class="layout-mode-control">
+              <button type="button" :class="{ active: element.layout.mode === 'anchors' }" data-layout-mode="anchors" @click="setLayoutMode('anchors')">锚点</button>
+              <button type="button" :class="{ active: element.layout.mode === 'scale' }" data-layout-mode="scale" @click="setLayoutMode('scale')">Scale</button>
             </div>
           </div>
-          <div class="constraint-row">
-            <span>垂直</span>
-            <div class="constraint-control">
-              <button
-                v-for="option in verticalOptions"
-                :key="option.value"
-                type="button"
-                :class="{ active: element.constraints.vertical === option.value }"
-                :title="option.label"
-                :aria-label="option.label"
-                :data-constraint="`vertical-${option.value}`"
-                @click="updateConstraint('vertical', option.value)"
-              >
-                <AppIcon :name="option.icon" :size="16" />
-              </button>
-            </div>
+          <div v-if="element.layout.mode === 'anchors'" class="anchor-preset-grid">
+            <button
+              v-for="preset in anchorPresets"
+              :key="preset.key"
+              class="anchor-preset"
+              :class="{ active: isPresetActive(preset) }"
+              type="button"
+              :title="preset.label"
+              :aria-label="preset.label"
+              :data-anchor-preset="preset.key"
+              @click="applyPreset(preset)"
+            >
+              <span class="preset-frame">
+                <span class="preset-mark" :style="presetMarkStyle(preset)"></span>
+              </span>
+            </button>
           </div>
         </section>
 
@@ -486,52 +568,92 @@ textarea:focus,
   text-transform: uppercase;
 }
 
-.constraint-row {
+.layout-heading {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-top: 12px;
 }
 
-.constraint-row > span {
-  flex: none;
-  color: var(--text-secondary);
-  font-size: 11px;
+.layout-heading h3 {
+  margin: 0;
 }
 
-.constraint-control {
-  display: grid;
-  grid-template-columns: repeat(5, 28px);
-  gap: 1px;
-  padding: 3px;
+.layout-mode-control {
+  display: flex;
+  padding: 2px;
   background: #f5f5f7;
   border: 1px solid #e5e7eb;
-  border-radius: 9px;
+  border-radius: 8px;
 }
 
-.constraint-control button {
-  display: grid;
-  width: 28px;
-  height: 28px;
-  place-items: center;
-  padding: 0;
+.layout-mode-control button {
+  height: 25px;
+  padding: 0 10px;
   color: #86868b;
   background: transparent;
   border: 0;
   border-radius: 6px;
-  transition: color 0.15s, background 0.15s, box-shadow 0.15s;
+  font-size: 10px;
 }
 
-.constraint-control button:hover {
-  color: var(--primary);
-  background: rgb(255 255 255 / 65%);
-}
-
-.constraint-control button.active {
+.layout-mode-control button.active {
   color: var(--primary);
   background: #fff;
   box-shadow: 0 1px 4px rgb(0 0 0 / 12%);
+}
+
+.anchor-preset-grid {
+  display: grid;
+  width: max-content;
+  grid-template-columns: repeat(4, 34px);
+  gap: 6px;
+  margin-top: 15px;
+}
+
+.anchor-preset {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  padding: 0;
+  background: #f5f5f7;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.anchor-preset:hover {
+  background: #ececf1;
+}
+
+.anchor-preset.active {
+  background: #0a84ff;
+  border-color: #0a84ff;
+  box-shadow: 0 2px 6px rgb(10 132 255 / 22%);
+}
+
+.preset-frame {
+  position: relative;
+  display: block;
+  width: 23px;
+  height: 23px;
+  border: 1.5px solid #c7c7cc;
+  border-radius: 5px;
+}
+
+.preset-mark {
+  position: absolute;
+  background: #86868b;
+  border-radius: 2px;
+}
+
+.anchor-preset.active .preset-frame {
+  border-color: rgb(255 255 255 / 85%);
+}
+
+.anchor-preset.active .preset-mark {
+  background: #fff;
 }
 
 .alignment-control {

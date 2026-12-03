@@ -9,7 +9,8 @@
 - 文本、按钮、输入框、图片占位四类组件，可点击或拖入画布。
 - 组件选中、拖动、复制、删除，以及方向键微调。
 - 内容、位置、尺寸、字号、颜色、圆角和对齐方式编辑。
-- 水平与垂直锚点约束，支持边缘锚定、中心、双向拉伸和 Scale 等比缩放。
+- Unity 风格归一化 Anchor Min/Max、4×4 预设、画布连线与可拖动手柄。
+- 点锚与拉伸锚对应的动态偏移字段，以及独立 Scale 等比缩放模式。
 - 桌面、平板、手机三种画布尺寸，画布缩放与适应窗口。
 - 页面预览，预览中的输入框可直接输入。
 - Go 服务保存和读取项目；服务不可用时降级到浏览器本地存储。
@@ -105,7 +106,7 @@ go test ./...
 go vet ./...
 ```
 
-`tools/smoke-electron.cjs` 是真实 Electron 界面冒烟测试，覆盖首次加载、添加组件、属性编辑、画布拖动、锚点约束、复制删除、预览和保存。运行时需先构建前端，并用一个空数据文件启动 Go 服务：
+`tools/smoke-electron.cjs` 是真实 Electron 界面冒烟测试，覆盖首次加载、添加组件、属性编辑、画布拖动、归一化锚点与手柄、复制删除、预览和保存。运行时需先构建前端，并用一个空数据文件启动 Go 服务：
 
 ```powershell
 # 在仓库根目录启动服务
@@ -115,7 +116,7 @@ go vet ./...
 .\proto-app\node_modules\electron\dist\electron.exe .\tools\smoke-electron.cjs
 ```
 
-测试截图输出到 `docs/images/editor.png`，结果输出到 `tools/smoke-result.json`。
+测试截图输出到 `docs/images/editor.png`，结果输出到 `tools/smoke-result.json`。锚点选中状态截图输出到 `docs/images/anchors.png`。
 
 `tools/smoke-shell.cjs` 是独立 Electron 桌面壳测试，覆盖自绘按钮、顶栏拖动区域、最大化、还原和关闭。关闭后还会验证其启动的 Go 服务已清理：
 

@@ -2,12 +2,18 @@ export type ComponentType = 'text' | 'button' | 'input' | 'image'
 export type TextAlignment = 'left' | 'center' | 'right'
 export type ViewportName = 'desktop' | 'tablet' | 'mobile'
 export type SaveStatus = 'saving' | 'saved' | 'unsaved' | 'local' | 'error'
-export type HorizontalConstraint = 'left' | 'center' | 'right' | 'stretch' | 'scale'
-export type VerticalConstraint = 'top' | 'center' | 'bottom' | 'stretch' | 'scale'
+export type LayoutMode = 'anchors' | 'scale'
 
-export interface AnchorConstraints {
-  horizontal: HorizontalConstraint
-  vertical: VerticalConstraint
+export interface NormalizedAnchors {
+  minX: number
+  minY: number
+  maxX: number
+  maxY: number
+}
+
+export interface ElementLayout {
+  mode: LayoutMode
+  anchors: NormalizedAnchors
 }
 
 export interface ProtoElement {
@@ -23,12 +29,12 @@ export interface ProtoElement {
   background: string
   borderRadius: number
   textAlign: TextAlignment
-  constraints: AnchorConstraints
+  layout: ElementLayout
   borderColor?: string
   src?: string
 }
 
-export type ElementDefaults = Omit<ProtoElement, 'id' | 'type' | 'x' | 'y' | 'constraints'>
+export type ElementDefaults = Omit<ProtoElement, 'id' | 'type' | 'x' | 'y' | 'layout'>
 export type ElementPatch = Partial<Omit<ProtoElement, 'id' | 'type'>>
 
 export interface ComponentDefinition {

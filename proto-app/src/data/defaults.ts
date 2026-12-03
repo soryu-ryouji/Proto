@@ -95,9 +95,14 @@ export function createElement(type: ComponentType, x = 80, y = 80): ProtoElement
     type,
     x: Math.round(x),
     y: Math.round(y),
-    constraints: {
-      horizontal: 'left',
-      vertical: 'top',
+    layout: {
+      mode: 'anchors',
+      anchors: {
+        minX: 0,
+        minY: 0,
+        maxX: 0,
+        maxY: 0,
+      },
     },
     ...structuredClone(definition.defaults),
   }

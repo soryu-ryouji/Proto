@@ -10,7 +10,7 @@ import {
   duplicateElement,
   VIEWPORTS,
 } from './data/defaults'
-import { resizeElementsForCanvas } from './utils/constraints'
+import { resizeElementsForCanvas } from './utils/anchors'
 import {
   ApiError,
   getNetwork,

@@ -2,8 +2,11 @@ const { app, BrowserWindow } = require('electron')
 const fs = require('node:fs')
 const path = require('node:path')
 
+app.disableHardwareAcceleration()
+
 const targetUrl = process.env.PROTO_TEST_URL || 'http://127.0.0.1:3210'
 const screenshotPath = path.resolve(__dirname, '../docs/images/editor.png')
+const anchorScreenshotPath = path.resolve(__dirname, '../docs/images/anchors.png')
 const reportPath = path.resolve(__dirname, 'smoke-result.json')
 let window
 
@@ -51,8 +54,15 @@ async function run() {
   assert(initial.componentTypes === 4, '基础组件数量不正确')
   assert(initial.elements === 6, '首次示例项目未正确加载')
 
-  const screenshot = await window.capturePage()
-  fs.writeFileSync(screenshotPath, screenshot.toPNG())
+  let screenshotWritten = false
+  let screenshotError = null
+  try {
+    const screenshot = await window.capturePage()
+    fs.writeFileSync(screenshotPath, screenshot.toPNG())
+    screenshotWritten = true
+  } catch (error) {
+    screenshotError = error.message || String(error)
+  }
 
   await page.executeJavaScript(`document.querySelector('.component-card').click()`)
   await waitFor(page, `document.querySelectorAll('.canvas-element').length === ${initial.elements + 1}`)
@@ -82,15 +92,18 @@ async function run() {
     return element && (element.style.left !== ${JSON.stringify(dragOrigin.left)} || element.style.top !== ${JSON.stringify(dragOrigin.top)})
   })()`)
 
-  await page.executeJavaScript(`(() => {
-    document.querySelector('[data-constraint="horizontal-right"]').click()
-    document.querySelector('[data-constraint="vertical-bottom"]').click()
-  })()`)
-  await waitFor(page, `document.querySelector('[data-constraint="horizontal-right"]').classList.contains('active') && document.querySelector('[data-constraint="vertical-bottom"]').classList.contains('active')`)
+  await page.executeJavaScript(`document.querySelector('[data-anchor-preset="bottom-right"]').click()`)
+  await waitFor(page, `document.querySelector('[data-anchor-preset="bottom-right"]').classList.contains('active')`)
   const anchoredPosition = await page.executeJavaScript(`(() => {
     const element = document.querySelector('.canvas-element.selected')
     return { x: parseFloat(element.style.left), y: parseFloat(element.style.top) }
   })()`)
+  try {
+    const anchorScreenshot = await window.capturePage()
+    fs.writeFileSync(anchorScreenshotPath, anchorScreenshot.toPNG())
+  } catch {
+    // 主界面截图已记录错误，选中状态截图不影响功能测试。
+  }
   await page.executeJavaScript(`document.querySelector('.device-switch button:nth-child(2)').click()`)
   await waitFor(page, `(() => {
     const element = document.querySelector('.canvas-element.selected')
@@ -104,6 +117,36 @@ async function run() {
     return parseFloat(element.style.left) === ${anchoredPosition.x} &&
       parseFloat(element.style.top) === ${anchoredPosition.y}
   })()`)
+
+  const anchorDrag = await page.executeJavaScript(`(() => {
+    const handle = document.querySelector('[data-anchor-handle="x-both"]')
+    const handleBounds = handle.getBoundingClientRect()
+    const boardBounds = document.querySelector('.artboard').getBoundingClientRect()
+    return {
+      startX: Math.round(handleBounds.x + handleBounds.width / 2),
+      y: Math.round(handleBounds.y + handleBounds.height / 2),
+      targetX: Math.round(boardBounds.left + boardBounds.width * 0.75),
+    }
+  })()`)
+  page.sendInputEvent({ type: 'mouseDown', x: anchorDrag.startX, y: anchorDrag.y, button: 'left', clickCount: 1 })
+  page.sendInputEvent({ type: 'mouseMove', x: anchorDrag.startX - 30, y: anchorDrag.y, button: 'left' })
+  page.sendInputEvent({ type: 'mouseMove', x: anchorDrag.targetX, y: anchorDrag.y, button: 'left' })
+  page.sendInputEvent({ type: 'mouseUp', x: anchorDrag.targetX, y: anchorDrag.y, button: 'left', clickCount: 1 })
+  await waitFor(page, `Math.abs(parseFloat(document.querySelector('[data-anchor-handle="x-both"]').style.left) - 720) < 1.5`)
+  const customAnchorPosition = await page.executeJavaScript(`(() => {
+    const element = document.querySelector('.canvas-element.selected')
+    return {
+      x: parseFloat(element.style.left),
+      ratio: parseFloat(document.querySelector('[data-anchor-handle="x-both"]').style.left) / 960,
+    }
+  })()`)
+  if (Math.abs(customAnchorPosition.x - anchoredPosition.x) > 0.01) {
+    throw new Error('拖动锚点时元素位置发生了变化')
+  }
+  await page.executeJavaScript(`document.querySelector('.device-switch button:nth-child(2)').click()`)
+  await waitFor(page, `Math.abs(parseFloat(document.querySelector('.canvas-element.selected').style.left) - ${anchoredPosition.x - 192 * customAnchorPosition.ratio}) < 1.5`)
+  await page.executeJavaScript(`document.querySelector('.device-switch button:nth-child(1)').click()`)
+  await waitFor(page, `Math.abs(parseFloat(document.querySelector('.canvas-element.selected').style.left) - ${anchoredPosition.x}) < 1.5`)
 
   await page.executeJavaScript(`document.querySelector('.property-actions button:first-child').click()`)
   await waitFor(page, `document.querySelectorAll('.canvas-element').length === ${initial.elements + 2}`)
