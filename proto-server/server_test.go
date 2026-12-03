@@ -331,3 +331,25 @@ func validateNetworkURL(t *testing.T, rawURL string, wantPort int) {
 		t.Fatalf("network URL port = %q, want %d", portString, wantPort)
 	}
 }
+
+func TestPresentationReadOnly(t *testing.T) {
+	s := newTestServer(t)
+	document := `{"id":"demo","name":"Demo","pages":[{"id":"home","name":"Home","canvas":{"width":390,"height":844},"elements":[]}],"startPage":"home","components":[]}`
+	saved := doRequest(s, http.MethodPut, "/api/project", loopbackRemote, document)
+	if saved.Code != http.StatusOK {
+		t.Fatal(saved.Body.String())
+	}
+	doRequest(s, http.MethodPut, "/api/network", loopbackRemote, `{"enabled":true}`)
+	remote := doRequest(s, http.MethodGet, "/api/project", nonLoopbackRemote, "")
+	if remote.Code != http.StatusOK {
+		t.Fatal(remote.Code)
+	}
+	denied := doRequest(s, http.MethodPut, "/api/project", nonLoopbackRemote, validProjectJSON)
+	if denied.Code != http.StatusForbidden {
+		t.Fatal(denied.Code)
+	}
+	after := doRequest(s, http.MethodGet, "/api/project", loopbackRemote, "")
+	if after.Body.String() != remote.Body.String() {
+		t.Fatal("presentation changed stored project")
+	}
+}

@@ -11,12 +11,25 @@ import (
 
 const maxCanvasDimension = 100000
 
+type Page struct {
+	Bindings     []json.RawMessage            `json:"bindings,omitempty"`
+	InitialState string                       `json:"initialState,omitempty"`
+	ID           string                       `json:"id"`
+	Name         string                       `json:"name"`
+	Canvas       Canvas                       `json:"canvas"`
+	Elements     []map[string]json.RawMessage `json:"elements"`
+}
+
 type Project struct {
-	ID        string                       `json:"id"`
-	Name      string                       `json:"name"`
-	UpdatedAt string                       `json:"updatedAt"`
-	Canvas    Canvas                       `json:"canvas"`
-	Elements  []map[string]json.RawMessage `json:"elements"`
+	Timelines  []json.RawMessage            `json:"timelines"`
+	Pages      []Page                       `json:"pages,omitempty"`
+	StartPage  string                       `json:"startPage,omitempty"`
+	Components []json.RawMessage            `json:"components"`
+	ID         string                       `json:"id"`
+	Name       string                       `json:"name"`
+	UpdatedAt  string                       `json:"updatedAt"`
+	Canvas     Canvas                       `json:"canvas"`
+	Elements   []map[string]json.RawMessage `json:"elements"`
 }
 
 type Canvas struct {
@@ -31,6 +44,22 @@ func (p Project) validate() error {
 	}
 	if strings.TrimSpace(p.Name) == "" {
 		return errors.New("name must not be empty")
+	}
+	if p.Pages != nil {
+		seen := map[string]bool{}
+		for _, page := range p.Pages {
+			if seen[page.ID] {
+				return errors.New("duplicate page")
+			}
+			seen[page.ID] = true
+			if err := (Project{ID: page.ID, Name: page.Name, Canvas: page.Canvas, Elements: page.Elements}).validate(); err != nil {
+				return err
+			}
+		}
+		if !seen[p.StartPage] {
+			return errors.New("invalid start page")
+		}
+		return nil
 	}
 	if p.Canvas.Width <= 0 || p.Canvas.Width > maxCanvasDimension {
 		return fmt.Errorf("canvas.width must be between 1 and %d", maxCanvasDimension)

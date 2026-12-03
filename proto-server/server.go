@@ -118,6 +118,10 @@ func (s *server) getProject(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *server) putProject(w http.ResponseWriter, r *http.Request) {
+	if !isLoopback(r.RemoteAddr) {
+		writeError(w, http.StatusForbidden, "presentation is read only")
+		return
+	}
 	var project Project
 	if err := decodeJSON(w, r, &project, maxProjectBodyBytes); err != nil {
 		writeDecodeError(w, err)
